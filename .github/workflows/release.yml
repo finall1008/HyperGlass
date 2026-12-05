@@ -86,6 +86,17 @@ jobs:
         run: python build.py --signing-dir signing
       - name: Run native resolver and relocated ARM64 tests
         run: python module/test_host.py
+      - name: Extract release notes
+        run: |
+          python - <<'PY'
+          import os, re
+          text = open('CHANGELOG.md', encoding='utf-8').read()
+          sections = re.split(r'(?m)^(?=# HyperGlass )', text)
+          heading = '# HyperGlass ' + os.environ['VERSION']
+          notes = [s for s in sections if s.splitlines()[:1] == [heading]]
+          assert len(notes) == 1, 'CHANGELOG.md has no single section for ' + heading
+          open('release-notes.md', 'w', encoding='utf-8').write(notes[0].rstrip() + '\n')
+          PY
       - name: Save signed APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -101,7 +112,7 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
           name: HyperGlass ${{ env.VERSION }}
-          body_path: CHANGELOG.md
+          body_path: release-notes.md
           draft: false
           prerelease: false
           make_latest: true
