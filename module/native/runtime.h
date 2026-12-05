@@ -10,11 +10,13 @@ enum {
  HG_WIDGET_VECTOR = 64,
  HG_WIDGET_COMPOUND = 128,
  HG_WIDGET_MONOCHROME = HG_WIDGET_ARTWORK | HG_WIDGET_VECTOR | HG_WIDGET_COMPOUND,
+ HG_ICON_STYLE = 1,
+ HG_PREVIEW_GLASS = 256,
 };
 struct hg_patch {
  uintptr_t address;
  uint32_t size;
- uint8_t group;
+ uint16_t group;
  uint8_t bytes[256], original[256];
 };
 int hg_apply_batch(const struct hg_patch *patches, size_t count);

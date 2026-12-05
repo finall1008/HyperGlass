@@ -31,6 +31,11 @@ def branch(at,to,link=False):return struct.pack('<I',(0x94000000 if link else 0x
 # content transform. Keep the original disabled-app filter policy so every
 # visible icon does not introduce a redundant offscreen ColorFilter layer.
 for row in baseline['patches']:patch(int(row['vaddr'],16),bytes.fromhex(row['replacement']),row['reason'])
+# Desktop shortcuts receive the glass through the folder-drop background, which
+# the original skips for items whose container is a folder. Folder items keep
+# the same glass as every other shortcut.
+word=struct.unpack('<I',read(0x1868a18,4))[0];assert word&0xff00001f==0x5400000d
+patch(0x1868a18,branch(0x1868a18,0x1868a18+(((word>>5)&0x7ffff)^0x40000)*4-0x100000),'ShortcutIconWidget: include native glass background for folder items')
 patch(0x1a25604,branch(0x1a25604,0x1a25618),'Normalize themed icon output with or without theme filters')
 patch(0x1a28e44,branch(0x1a28e44,0x1a28eb0),'Skip optional receiver metadata for normalized processing')
 patch(0x1a28eb0,struct.pack('<III',0xaa1603e2,0x928025f1,0xf8316ba2)+branch(0x1a28ebc,0x1a28f08),'Initialize the saved filter-list slot to Dart null before async pixel extraction')

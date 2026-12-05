@@ -196,7 +196,7 @@ static bool encode_relative(uint32_t old,uint64_t pc,uint64_t destination,uint8_
 static bool add_widget_branch(const ElfImage&image,uintptr_t live,uint64_t pc,uintptr_t target,unsigned group,bool link,std::vector<Patch>&patches){
  uint32_t word=0;
  if(!target||!image.executable(pc,4)||!image.at(pc,4)||!encode_relative(link?0x94000000:0x14000000,live+pc,target,1,word))return false;
- Patch patch{};patch.address=live+pc;patch.size=4;patch.group=uint8_t(group);
+ Patch patch{};patch.address=live+pc;patch.size=4;patch.group=uint16_t(group);
  memcpy(patch.original,image.at(pc,4),4);memcpy(patch.bytes,&word,4);patches.push_back(patch);return true;
 }
 static std::vector<uint64_t> direct_calls(const ElfImage&image,const Symbol&owner,uint64_t callee){
@@ -827,6 +827,51 @@ static bool plan_maml_repaint(const ElfImage&image,uintptr_t live,uintptr_t adap
  return true;
 }
 
+// Folder previews key their capture boundary with GlobalObjectKey(controller),
+// which compares by value and stays distinct from the controller's own key.
+// MaterialApp allocates the class through its stub: a 16-byte instance in the
+// GlobalKey class range from Element.mount, filled by the shared typed
+// allocator whose fast path bumps the thread's top pointer. hashCode reads
+// the value field. Any mismatch leaves previews keyless.
+static void plan_preview_key(const ElfImage&image,uint64_t low,uint32_t span,IconRetakeLayout&layout){
+ auto hashes=image.named("GlobalObjectKey.hashCode");
+ auto identities=image.named("identityHashCode");
+ auto apps=image.named("_MaterialAppState._buildWidgetApp");
+ if(hashes.size()!=1||identities.empty()||apps.size()!=1)return;
+ // hashCode returns identityHashCode(value).
+ unsigned identity_calls=0;
+ for(const auto&identity:identities)identity_calls+=unsigned(direct_calls(image,hashes.front(),identity.value).size());
+ if(identity_calls!=1)return;
+ uint32_t value=0;
+ for(uint64_t pc=hashes.front().value;pc+12<=hashes.front().value+hashes.front().size;pc+=4){
+  uint32_t load=image.word(pc);
+  if((load&0xffe00fff)!=0xb8400001||image.word(pc+4)!=0x8b1c8021)continue;
+  value=uint32_t(instruction_immediate(load));break;
+ }
+ uint64_t header=0;uint32_t top=0;unsigned stubs=0;
+ const auto&app=apps.front();
+ for(uint64_t pc=app.value;pc+4<=app.value+app.size;pc+=4){
+  uint32_t call=image.word(pc);
+  if((call&0xfc000000)!=0x94000000)continue;
+  const uint64_t stub=branch_target(call,pc);
+  if(!image.executable(stub,12))continue;
+  uint32_t low_half=image.word(stub),high_half=image.word(stub+4),tail=image.word(stub+8);
+  if((low_half&0xffe0001f)!=0xd2800002||(high_half&0xffe0001f)!=0xf2a00002||(tail&0xfc000000)!=0x14000000)continue;
+  const uint64_t candidate=((low_half>>5)&0xffff)|(uint64_t((high_half>>5)&0xffff)<<16);
+  const uint64_t cid=candidate>>12;
+  if(cid<low||cid>low+span||(candidate&0xff)!=0x1c||((candidate>>8)&15)!=1)continue;
+  const uint64_t allocator=branch_target(tail,stub+8);
+  if(!image.executable(allocator,12)||image.word(allocator)!=0xd3482c44||image.word(allocator+4)!=0xd37cec84||
+     (image.word(allocator+8)&0xffc07fff)!=0xa9401740)continue;
+  const uint32_t offset=((image.word(allocator+8)>>15)&127)*8;
+  if(stubs&&(candidate!=header||offset!=top))return;
+  header=candidate;top=offset;stubs++;
+ }
+ // A 16-byte instance holds the type arguments and the value.
+ if(!stubs||value!=0xb||!top)return;
+ layout.preview_header=header;layout.preview_value=value;layout.allocation_top=top;
+}
+
 // A Hero flight inflates the icon's keyed capture boundary again in its
 // overlay shuttle and in MultiFlyUnderlay. GlobalKey reparenting would then
 // detach the boundary from the attached icon or from the visible copy. Guard
@@ -943,6 +988,7 @@ static bool plan_icon_retake(const ElfImage&image,uintptr_t live,uintptr_t adapt
     !add_widget_branch(image,live,range,registration_adapter,2,true,patches))return false;
  out.icon_retake={parent,uint32_t(instruction_immediate(widget)),key,controller,sentinel,capture_key,selector,
                   live+uintptr_t(icon_build.front().value),owner_field};
+ plan_preview_key(image,uint64_t(-instruction_immediate(image.word(range-12))),(image.word(range-4)>>10)&4095,out.icon_retake);
  out.patches.insert(out.patches.end(),patches.begin(),patches.end());
  return true;
 }
@@ -1123,6 +1169,8 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  }
  // Each monochrome route still needs the common widget adapters.
  if(!(ready&4))ready&=~uint32_t(HG_WIDGET_MONOCHROME);
+ // Preview glass draws the shortcut glass beneath the styled foreground.
+ if(!(ready&HG_ICON_STYLE))ready&=~uint32_t(HG_PREVIEW_GLASS);
  if((ready&4)&&program.widget_wrap&&!image.named("DensitySemantics.layoutDensity").empty()&&
     !plan_widget_layout_density(image,live,out.patches))out.diagnostic+="Android widget layout-density conversion unresolved; ";
  if((ready&2)&&!strcmp(program.image,"libhyper_os_flutter.so")){

@@ -534,3 +534,165 @@ badge_white_pool:
  mov x0,x1
  mov x1,x16
  b badge_background_continue
+
+.section .preview_glass,"ax"
+.global preview_glass_pair,preview_glass_default,preview_background_resume,preview_stack_done,preview_radius,preview_boundary_ready,preview_capture_layers,preview_capture_window
+// Folder preview icons receive the desktop shortcut glass inside the icon's
+// hero, so launch and return animations move the glass with the foreground.
+// The adapter re-enters buildDesktopIcon's background-and-icon Stack with that
+// function's frame layout, so buildBackground and every allocation return to
+// original safepoints. The frame's caller PC is a _buildIconItem return PC
+// whose stack map covers the slots used after the wrap; the shared desktop
+// code compares it to select the preview continuation.
+preview_glass_pair:
+ adrp x30,preview_pair_return
+ add x30,x30,:lo12:preview_pair_return
+ b preview_glass_frame
+preview_glass_default:
+ adrp x30,preview_default_return
+ add x30,x30,:lo12:preview_default_return
+preview_glass_frame:
+ // buildBackground keeps its receiver only in the closure context. Pass the
+ // preview width box there; preview_radius sizes the corners from it.
+ ldur x16,[x29,#-0x40]
+ ldur w1,[x16,#0x17]
+ add x1,x1,x28,lsl #32
+ stp x29,x30,[x15,#-16]!
+ mov x29,x15
+ sub x15,x15,#0x20
+ stur x0,[x29,#-8]
+ stur x22,[x29,#-0x10]
+ stur x22,[x29,#-0x18]
+ stur x22,[x29,#-0x20]
+ adrp x30,desktop_background_return
+ add x30,x30,:lo12:desktop_background_return
+ b desktop_build_background
+preview_background_resume:
+ ldr x16,[x29,#8]
+ adrp x17,preview_pair_return
+ add x17,x17,:lo12:preview_pair_return
+ cmp x16,x17
+ b.eq preview_background_store
+ adrp x17,preview_default_return
+ add x17,x17,:lo12:preview_default_return
+ cmp x16,x17
+ b.ne desktop_background_replay
+preview_background_store:
+ stur x3,[x29,#-0x18]
+ b desktop_stack_children
+desktop_background_replay:
+ ldur x0,[x29,#-0x10]
+ b desktop_background_continue
+preview_stack_done:
+ ldr x16,[x29,#8]
+ adrp x17,preview_pair_return
+ add x17,x17,:lo12:preview_pair_return
+ cmp x16,x17
+ b.eq preview_stack_boundary
+ adrp x17,preview_default_return
+ add x17,x17,:lo12:preview_default_return
+ cmp x16,x17
+ b.ne desktop_stack_replay
+preview_stack_boundary:
+ // Wrap the glass Stack in the icon's capture boundary. Re-enter
+ // _RepaintBoundaryAppBar.build at its allocation with that function's
+ // one-slot frame and the same _buildIconItem caller PC.
+ mov x15,x29
+ ldp x29,x30,[x15],#16
+ mov x30,x16
+ stp x29,x30,[x15,#-16]!
+ mov x29,x15
+ sub x15,x15,#8
+ stur x0,[x29,#-8]
+ adrp x30,boundary_alloc_return
+ add x30,x30,:lo12:boundary_alloc_return
+ b repaint_boundary_new
+preview_boundary_ready:
+ // A new RepaintBoundary returned to _RepaintBoundaryAppBar.build. Preview
+ // frames give it a preview key for their controller, which SF captures
+ // resolve when the controller's own capture boundary is not mounted, and
+ // continue in _buildIconItem; other callers replay.
+ ldr x16,[x29,#8]
+ adrp x17,preview_pair_return
+ add x17,x17,:lo12:preview_pair_return
+ cmp x16,x17
+ b.eq preview_boundary_key
+ adrp x17,preview_default_return
+ add x17,x17,:lo12:preview_default_return
+ cmp x16,x17
+ b.ne preview_boundary_replay
+preview_boundary_key:
+ ldur x1,[x29,#-8]
+ stur w1,[x0,#0xb]
+ // _buildIconItem keeps the item's controller in its closure context. The
+ // runtime allocates the key from the thread's inline allocation space, so
+ // no safepoint occurs; without one the boundary stays keyless.
+ ldr x17,[x29]
+ ldur x17,[x17,#-0x40]
+ ldur w1,[x17,#0x1b]
+ add x1,x1,x28,lsl #32
+ mov x16,#15
+ bl capture_bridge
+ cbz x16,preview_boundary_done
+ stur w16,[x0,#7]
+preview_boundary_done:
+ ldr x16,[x29,#8]
+ mov x15,x29
+ ldp x29,x30,[x15],#16
+ adrp x17,preview_pair_return
+ add x17,x17,:lo12:preview_pair_return
+ cmp x16,x17
+ b.eq preview_continue_pair
+ mov x1,x0
+ b preview_default_continue
+preview_continue_pair:
+ ldur x4,[x29,#-8]
+ b preview_pair_continue
+preview_boundary_replay:
+ ldur x1,[x29,#-8]
+ b boundary_child_store
+desktop_stack_replay:
+ ldur x2,[x29,#-0x10]
+ b desktop_stack_continue
+preview_radius:
+ // Background closure: a double receiver is the preview width. Compute the
+ // corner radius for that size as the desktop icon does for its own size.
+ // Both exits are tail calls that return to the closure's original PC.
+ ldur x16,[x29,#-0x10]
+ ldur w16,[x16,#0xb]
+ add x16,x16,x28,lsl #32
+ ldur w16,[x16,#0xf]
+ add x16,x16,x28,lsl #32
+ tbz w16,#0,preview_radius_original
+ ldur w17,[x16,#-1]
+ ubfx w17,w17,#12,#20
+ cmp w17,#0x3e
+ b.ne preview_radius_original
+ ldur d0,[x16,#7]
+ b folder_radius_by_size
+preview_radius_original:
+ b folder_radius_by_type
+preview_capture_layers:
+ // SfAnimIconCapture: the controller's capture key has no element. A folder
+ // preview boundary carries the controller's preview key; capture it the
+ // same way, or keep the original image fallback.
+ ldur x1,[x29,#-0x18]
+ mov x16,#16
+ bl capture_bridge
+ cbz x16,preview_layers_none
+ mov x0,x16
+ b layers_capture_found
+preview_layers_none:
+ mov x3,x22
+ b layers_capture_none
+preview_capture_window:
+ mov x17,#-0x128
+ ldr x1,[x29,x17]
+ mov x16,#16
+ bl capture_bridge
+ cbz x16,preview_window_none
+ mov x0,x16
+ b window_capture_found
+preview_window_none:
+ mov x3,x22
+ b window_capture_none

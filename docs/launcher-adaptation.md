@@ -8,12 +8,12 @@
 2. 在 Linux ARM64 环境运行 `timeout 180 python3 module/test_host.py`，准备 C/C++ 编译器与 `requirements.txt` 中的 Python 依赖。macOS 可以在 Colima 或其中的容器运行该命令。在同一环境执行以下命令，直接解析 APK 内的 ELF。
 
    ```sh
-   timeout 30 env HG_EXPECT_READY=247 module/.build/host-tests/test_resolver 0 \
+   timeout 30 env HG_EXPECT_READY=503 module/.build/host-tests/test_resolver 0 \
      'module/.build/host-tests/candidate.apk!/lib/arm64-v8a/libapp.so' \
      module/.build/host-tests/candidate.json
    ```
 
-3. 核对 `ready=247`、`diagnostic` 和 `UNRESOLVED`。用同一解析器跑一遍参考桌面 801030308，逐条核对新增未解析项。`SpannedStringConverter._mergeSpanStyle` 的两个备用定位在参考桌面上本就未解析。若当前输入另外包含 Flutter 引擎或 MAML 库，分别用索引 `1` 和 `2` 检查，期望功能值为 `2` 和 `8`。
+3. 核对 `ready=503`、`diagnostic` 和 `UNRESOLVED`。用同一解析器跑一遍参考桌面 801030308，逐条核对新增未解析项。`SpannedStringConverter._mergeSpanStyle` 的两个备用定位在参考桌面上本就未解析。若当前输入另外包含 Flutter 引擎或 MAML 库，分别用索引 `1` 和 `2` 检查，期望功能值为 `2` 和 `8`。
 
 ## 模拟器验收
 
@@ -36,7 +36,7 @@ timeout 360 .venv/bin/python -I validation/visual/capture.py --serial emulator-5
 timeout 240 .venv/bin/python module/test_native.py emulator-5580
 ```
 
-视觉脚本需要 FFmpeg、NumPy 和 Pillow。它等待主屏桌面，并从当前桌面 PID 的日志检查三种库的解析值、`APPLIED features=255` 及材质和背景流就绪标记。它比较桌面、文件夹和抽屉三条应用打开与上滑返回路径，以及 Android 小组件、天气单色图案和天气卡片转场。脚本核对主屏前台应用和桌面页，遇到弹窗或错页时报告实际状态。像素对照保存裁剪图和差异图。脚本按录制中应用画面所占比例和局部前景限定转场阶段，再选取最接近基线构图的帧。每个方向最多录制五次，重试时错开手势与录制的间隔。`report.json` 保存所选帧、比例、RGB 平均绝对误差和差异像素占比。需要回看原始帧时传入 `--keep-recordings`，该目录继续留在本地。脚本完成后恢复三个动画缩放设置。
+视觉脚本需要 FFmpeg、NumPy 和 Pillow。它等待主屏桌面，并从当前桌面 PID 的日志检查三种库的解析值、`APPLIED features=511` 及材质和背景流就绪标记。它比较桌面、文件夹和抽屉三条应用打开与上滑返回路径，以及 Android 小组件、天气单色图案和天气卡片转场。脚本核对主屏前台应用和桌面页，遇到弹窗或错页时报告实际状态。像素对照保存裁剪图和差异图。脚本按录制中应用画面所占比例和局部前景限定转场阶段，再选取最接近基线构图的帧。每个方向最多录制五次，重试时错开手势与录制的间隔。`report.json` 保存所选帧、比例、RGB 平均绝对误差和差异像素占比。需要回看原始帧时传入 `--keep-recordings`，该目录继续留在本地。脚本完成后恢复三个动画缩放设置。
 
 `maml-weather-stack-blur` 临时使用条纹壁纸，检验第一页堆叠天气卡片打开初期和返回晚期的背景模糊。此场景使用与构建相同的 JDK 21 和 Android SDK 编译临时壁纸设置工具。主屏和锁屏须共用未裁剪的 1120×2436 静态原图。脚本备份原图，并在场景结束时恢复并核对壁纸文件摘要。
 

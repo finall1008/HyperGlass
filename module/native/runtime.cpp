@@ -165,6 +165,8 @@ void observe_viewport_density(const uintptr_t*registers);
 void observe_material_scene(const uintptr_t*registers);
 uintptr_t keep_icon_boundary(uintptr_t*registers);
 uintptr_t keep_icon_registration(uintptr_t*registers);
+uintptr_t make_preview_key(const uintptr_t*registers);
+uintptr_t find_preview_boundary(const uintptr_t*registers);
 void observe_workspace_scroll(const uintptr_t*r){
  const uintptr_t value=r[2],nil=r[21];
  if(value!=nil+0x20&&value!=nil+0x30)return;
@@ -181,6 +183,8 @@ void export_dispatch(uintptr_t*r){
  if(mode==12){observe_workspace_scroll(r);return;}
  if(mode==13){r[15]=keep_icon_boundary(r);return;}
  if(mode==14){r[15]=keep_icon_registration(r);return;}
+ if(mode==15){r[15]=make_preview_key(r);return;}
+ if(mode==16){r[15]=find_preview_boundary(r);return;}
  double bounds_x=0,bounds_y=0;
  if(mode==0)prepare_capture(r,bounds_x,bounds_y);
  original_dispatch(r);
@@ -452,6 +456,65 @@ IconKeyScope icon_key_scope(const uintptr_t*r){
  const auto&abi=images[0].result.icon_retake;
  return {abi,r[27]<<32,r[21],r[20],abi.icon_build?dart_value<uintptr_t>(r[26]+abi.sentinel):0};
 }
+// Folder preview boundaries carry GlobalObjectKey(controller) with untyped
+// arguments. Equal keys share one registry entry; the controller's own
+// capture key keeps its meaning for the desktop and folder grid icons.
+bool preview_key(const IconKeyScope&scope,uintptr_t key){
+ const auto&abi=scope.abi;
+ return abi.icon_build&&abi.preview_header&&scope.object(key)&&
+        (dart_value<uint32_t>(key-1)>>12)==uint32_t(abi.preview_header>>12)&&
+        dart_value<uint32_t>(key+abi.preview_value-4)==uint32_t(scope.nil);
+}
+uintptr_t current_build_owner(const uintptr_t*r,uintptr_t heap,uintptr_t nil){
+ const auto&abi=images[0].result.maml_repaint;
+ if(!abi.element_map)return 0;
+ const uintptr_t table=dart_value<uintptr_t>(r[25]+abi.field_table);
+ const uintptr_t binding=dart_value<uintptr_t>(table+abi.binding);
+ if(!(binding&1)||binding==nil)return 0;
+ const uintptr_t owner=heap+dart_value<uint32_t>(binding+abi.build_owner);
+ return (owner&1)&&owner!=nil?owner:0;
+}
+// Finds the registry entry whose preview key holds this controller.
+uintptr_t preview_holder(const IconKeyScope&scope,const DartMapEntries&entries,uint32_t controller){
+ for(uint32_t i=0;i<entries.size;i+=2){
+  const uint32_t key=dart_value<uint32_t>(entries.data+0xf+4*i);
+  if(key==uint32_t(entries.data)||!preview_key(scope,scope.heap+key)||
+     dart_value<uint32_t>(scope.heap+key+scope.abi.preview_value)!=controller)continue;
+  return scope.heap+dart_value<uint32_t>(entries.data+0x13+4*i);
+ }
+ return 0;
+}
+// _RepaintBoundaryAppBar.build for a folder preview: x1 is the item's
+// controller. Allocate its key on the thread's inline allocation fast path,
+// as the class's own allocation stub does; when that space is exhausted the
+// boundary stays keyless rather than reaching a safepoint here.
+uintptr_t make_preview_key(const uintptr_t*r){
+ const auto scope=icon_key_scope(r);
+ const auto&abi=scope.abi;
+ const uintptr_t controller=r[1];
+ if(!abi.icon_build||!abi.preview_header||!scope.object(controller)||!images[0].result.maml_repaint.element_map)return 0;
+ auto*space=reinterpret_cast<uintptr_t*>(r[25]+abi.allocation_top);
+ const uintptr_t start=space[0],end=space[1];
+ if(end<=start+16)return 0;
+ space[0]=start+16;
+ const uintptr_t key=start+1;
+ *reinterpret_cast<uint64_t*>(start)=abi.preview_header;
+ *reinterpret_cast<uint32_t*>(key+abi.preview_value-4)=uint32_t(scope.nil);
+ *reinterpret_cast<uint32_t*>(key+abi.preview_value)=uint32_t(controller);
+ return key;
+}
+// SF captures: the controller's capture key has no element. Return the
+// element registered for its folder preview key, if any.
+uintptr_t find_preview_boundary(const uintptr_t*r){
+ const auto scope=icon_key_scope(r);
+ const uintptr_t controller=r[1];
+ if(!scope.abi.icon_build||!scope.abi.preview_header||!scope.object(controller))return 0;
+ const uintptr_t owner=current_build_owner(r,scope.heap,scope.nil);
+ if(!owner)return 0;
+ const auto entries=dart_map_entries(scope.heap+dart_value<uint32_t>(owner+images[0].result.maml_repaint.element_map),scope.heap,scope.nil);
+ const uintptr_t element=preview_holder(scope,entries,uint32_t(controller));
+ return scope.object(element)?element:0;
+}
 // Element._retakeInactiveElement: x3 is the key's current element, x4 its
 // parent, FP-8 the inflating parent and FP-0x10 the new widget. A nonzero
 // result inflates a separate element instead of moving the current one.
@@ -464,6 +527,9 @@ uintptr_t keep_icon_boundary(uintptr_t*r){
  // A detached holder is a legitimate move out of a deactivated subtree.
  const uintptr_t live=scope.root(element);
  if(!scope.object(key)||!live||scope.root(holder)!=live)return 0;
+ // An attached folder preview keeps its keyed boundary; transition copies
+ // of the folder icon inflate their own.
+ if(preview_key(scope,key))return 1;
  // Only the icon capture key is guarded; other GlobalKeys keep stock moves.
  const uintptr_t from=scope.owner(holder,key),to=scope.owner(element,key);
  return (from||to)&&from!=to;
@@ -481,12 +547,16 @@ uintptr_t keep_icon_registration(uintptr_t*r){
  const uintptr_t owner=scope.ref(element,scope.abi.owner);
  if(!scope.object(owner))return 0;
  auto entries=dart_map_entries(scope.ref(owner,registry_abi.element_map),scope.heap,scope.nil);
+ const bool preview=preview_key(scope,key);
  uintptr_t holder=0;
- for(uint32_t i=0;i<entries.size;i+=2)
+ // Equal preview keys are separate objects; match them by controller.
+ if(preview)holder=preview_holder(scope,entries,dart_value<uint32_t>(key+scope.abi.preview_value));
+ else for(uint32_t i=0;i<entries.size;i+=2)
   if(dart_value<uint32_t>(entries.data+0xf+4*i)==uint32_t(key)){holder=scope.heap+dart_value<uint32_t>(entries.data+0x13+4*i);break;}
  if(!scope.object(holder)||holder==element)return 0;
  const uintptr_t live=scope.root(element);
  if(!live||scope.root(holder)!=live)return 0;
+ if(preview)return 1;
  const uintptr_t attached=scope.owner(holder,key);
  return attached&&scope.owner(element,key)!=attached;
 }

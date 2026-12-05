@@ -18,6 +18,7 @@ SECTIONS {
  .detached_capture 0x2009200 : { *(.detached_capture) }
  .icon_retake 0x200a200 : { *(.icon_retake) }
  .icon_register 0x200a240 : { *(.icon_register) }
+ .preview_glass 0x200a280 : { *(.preview_glass) }
  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 async_scene_return = 0x1a7efa0;
@@ -78,3 +79,22 @@ source_tag_tail = 0x942184;
 
 badge_text_continue = 0x1592d5c;
 badge_background_continue = 0x1592e98;
+
+preview_pair_return = 0x1560144;
+preview_pair_continue = 0x1560150;
+preview_default_return = 0x1560554;
+preview_default_continue = 0x1560560;
+desktop_build_background = 0x18685e0;
+desktop_background_return = 0x1868a48;
+desktop_background_continue = 0x1868a50;
+desktop_stack_children = 0x1868a60;
+desktop_stack_continue = 0x1868ae0;
+folder_radius_by_type = 0x96e670;
+folder_radius_by_size = 0x96e72c;
+boundary_alloc_return = 0x15f150c;
+boundary_child_store = 0x15f1510;
+repaint_boundary_new = 0x1a89858;
+layers_capture_found = 0x1b482e4;
+layers_capture_none = 0x1b482f0;
+window_capture_found = 0x1c89c60;
+window_capture_none = 0x1c89c6c;

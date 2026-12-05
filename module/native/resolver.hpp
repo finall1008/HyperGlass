@@ -22,7 +22,7 @@ struct Anchor {
 struct Target { uint32_t source; int32_t anchor; uint8_t kind; };
 struct Relocation { uint16_t offset; uint8_t kind; Target target; uint32_t original; };
 struct Unit {
- const char *label;uint32_t source,size;int32_t anchor;uint8_t group,shadow;
+ const char *label;uint32_t source,size;int32_t anchor;uint16_t group;uint8_t shadow;
  const uint8_t *bytes;const Relocation *relocations;uint16_t relocation_count;
  int32_t guard=-1;bool when_guard_matches=true;
 };
@@ -55,6 +55,11 @@ struct IconRetakeLayout {
  uint32_t parent=0, widget=0, key=0, controller=0, sentinel=0, capture_key=0, build_selector=0;
  uintptr_t icon_build=0;
  uint32_t owner=0;
+ // Folder preview capture keys are GlobalObjectKey(controller) instances.
+ // Header and value offset come from the running ELF's allocation stub and
+ // hashCode; top is the thread's inline allocation pointer. Zero disables.
+ uint64_t preview_header=0;
+ uint32_t preview_value=0, allocation_top=0;
 };
 struct Resolved {
  std::vector<Patch> patches;

@@ -50,6 +50,10 @@ elif mode=='icon-layout':
  frame=image.names['ImageFilterGroup.processAll'][0][0]+8
  at=offset(frame);word=struct.unpack_from('<I',raw,at)[0]
  struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x168<<10))
+elif mode=='preview-layout':
+ frame=image.names['FolderPreviewIcon._buildIconItem'][0][0]+8
+ at=offset(frame);word=struct.unpack_from('<I',raw,at)[0]
+ struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x78<<10))
 elif mode=='engine-layout':
  at=offset(0xc2fc28);w=struct.unpack_from('<I',raw,at)[0];struct.pack_into('<I',raw,at,(w&~(4095<<10))|(4<<10))
 elif mode=='maml-outlined-move':

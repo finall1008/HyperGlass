@@ -161,8 +161,8 @@ class Emulator:
         if snapshot_disabled:
             required = (*resolved, r"RESOLVED image=libapp\.so features=\d+\b")
         else:
-            required = (*resolved, r"RESOLVED image=libapp\.so features=247\b",
-                        r"APPLIED pid=\d+ features=255\b", *material)
+            required = (*resolved, r"RESOLVED image=libapp\.so features=503\b",
+                        r"APPLIED pid=\d+ features=511\b", *material)
 
         def missing_markers():
             missing = [line for line in required if not re.search(line, logs)]

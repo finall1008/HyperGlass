@@ -100,6 +100,77 @@ void test_icon_global_key(){
  abi={};element_map=0;
  puts("PASS icon GlobalKey retake and registration distinguish attached owners, other attached icons, copies and detached holders");
 }
+void test_preview_global_key(){
+ alignas(16) uint8_t objects[0x800]{};
+ const uintptr_t arena=(uintptr_t)objects+1,heap=arena&~uintptr_t(0xffffffff);
+ const uintptr_t nil=arena,root=arena+0x20,preview=arena+0x40,copy=arena+0x60,detached=arena+0x80,
+                 holder=arena+0xa0,element=arena+0xc0,widget=arena+0xe0,key=arena+0x100,equal=arena+0x120,
+                 controller=arena+0x140,other=arena+0x160,owner=arena+0x180,registry=arena+0x1a0,
+                 entries=arena+0x1c0,binding=arena+0x1e0,stranger=arena+0x200;
+ auto field=[](uintptr_t address,uintptr_t value){
+  uint32_t compressed=uint32_t(value);memcpy((void*)address,&compressed,sizeof(compressed));
+ };
+ auto&result=images[0].result;
+ auto&abi=result.icon_retake;
+ abi={7,0xb,7,0x13,8,0xf,2,0x1234,0x1b};
+ const uint64_t header=(uint64_t(0x184f)<<12)|0x11c;
+ abi.preview_header=header;abi.preview_value=0xb;abi.allocation_top=0x60;
+ auto&maml=result.maml_repaint;maml.field_table=0x10;maml.binding=8;maml.build_owner=0xf;maml.element_map=0x1f;
+ auto preview_key_object=[&](uintptr_t object,uintptr_t value){
+  field(object-1,header);field(object+7,nil);field(object+0xb,value);
+ };
+ alignas(16) uintptr_t thread[16]{},statics[2]{};
+ alignas(16) uint8_t space[48]{};
+ thread[2]=(uintptr_t)statics;statics[1]=binding;field(binding+0xf,owner);
+ thread[12]=(uintptr_t)space;thread[13]=(uintptr_t)space+sizeof(space);
+ uintptr_t dispatch[8]{},pool[]={0,arena+0x220},frame[]={widget,0,0},registers[31]{};
+ registers[20]=(uintptr_t)dispatch;registers[21]=nil;registers[25]=(uintptr_t)thread;registers[26]=(uintptr_t)pool;
+ registers[27]=heap>>32;registers[28]=(uintptr_t)(frame+2);
+
+ // _RepaintBoundaryAppBar.build allocates GlobalObjectKey(controller) from
+ // the inline allocation space and stops when that space is exhausted.
+ registers[1]=controller;
+ for(unsigned i=0;i<2;i++){
+  registers[15]=15;export_dispatch(registers);
+  const uintptr_t made=(uintptr_t)space+16*i+1;
+  assert(registers[15]==made&&thread[12]==made+15);
+  uint64_t stored=0;memcpy(&stored,(void*)(made-1),sizeof(stored));assert(stored==header);
+  assert(dart_value<uint32_t>(made+7)==uint32_t(nil)&&dart_value<uint32_t>(made+0xb)==uint32_t(controller));
+ }
+ registers[15]=15;export_dispatch(registers);assert(registers[15]==0&&thread[12]==(uintptr_t)space+32);
+ registers[1]=nil;thread[12]=(uintptr_t)space;registers[15]=15;export_dispatch(registers);assert(registers[15]==0);
+
+ // The registry holds an equal key object of another build; SF captures
+ // find its element by controller.
+ preview_key_object(key,controller);preview_key_object(equal,controller);preview_key_object(other,stranger);
+ field(owner+maml.element_map,registry);field(registry+0xf,entries);field(registry+0x13,8);
+ field(entries+0xb,8);field(entries+0xf,other);field(entries+0x13,copy);field(entries+0x17,equal);field(entries+0x1b,holder);
+ registers[1]=controller;registers[15]=16;export_dispatch(registers);assert(registers[15]==holder);
+ registers[1]=stranger;registers[15]=16;export_dispatch(registers);assert(registers[15]==copy);
+ registers[1]=root;registers[15]=16;export_dispatch(registers);assert(registers[15]==0);
+
+ for(auto node:{root,preview,copy,detached,holder,element})field(node+abi.widget,nil);
+ field(root+abi.parent,nil);field(detached+abi.parent,nil);
+ field(preview+abi.parent,root);field(copy+abi.parent,root);
+ field(widget+abi.key,key);field(element+abi.widget,widget);field(element+abi.owner,owner);
+ registers[2]=key;registers[3]=holder;
+ auto check=[&](uintptr_t holder_parent,uintptr_t new_parent,uintptr_t retake,uintptr_t registration){
+  field(holder+abi.parent,holder_parent);field(element+abi.parent,new_parent);
+  registers[4]=holder_parent;frame[1]=new_parent;
+  registers[15]=13;export_dispatch(registers);assert(registers[15]==retake);
+  frame[1]=element;
+  registers[15]=14;export_dispatch(registers);assert(registers[15]==registration);
+ };
+ // An attached preview keeps its boundary and registration against a copy;
+ // a detached holder moves as usual.
+ check(preview,copy,1,1);
+ check(detached,copy,0,0);
+ // Typed GlobalObjectKeys of the app keep stock behavior.
+ field(key+7,controller);check(preview,copy,0,0);field(key+7,nil);
+ abi.preview_header=0;check(preview,copy,0,0);
+ abi={};maml={};
+ puts("PASS folder preview GlobalObjectKey allocation, capture lookup, retake and registration");
+}
 }
 extern "C" bool hg_page_guard_ready(){
  if(settings_test)return true;
@@ -149,6 +220,7 @@ int main(){
  test_viewport=nullptr;
  puts("PASS live viewport initializes material density before any marked export and excludes detached layers");
  test_icon_global_key();
+ test_preview_global_key();
  const auto signal=arena+1,type=arena+0x101,name=arena+0x201;
  images[0].result.maml_repaint.string_class=0x73;
  field(signal+7,uint32_t(type));field(type+0xf,uint32_t(name));

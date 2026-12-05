@@ -86,6 +86,9 @@ class Catalog:
    # separate ABI checks for vector and compound drawables.
    if va in [0x18072a8,0x1807348,0xc5c000,0x119800c,0x1199580,0x1199b64,0x19b08dc,0x19b0f04]:group=16
    if va==0x137a9fc:group=64
+   # Folder preview glass has its own group; the resolver keeps it only with
+   # the icon style whose shortcut glass it reuses.
+   if va in [0x156014c,0x156055c,0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1b482dc,0x1c89c58]:group=256
    if va==0x11b72c0:group=128
    control=va in [0x1a2518c,0x1c89c3c,0x1588534,0x158853c,0x1588730,0x15888a8,0x19b0f04]
    anchor=self.model.add(va,frames=False if control else None,control=control)
@@ -275,11 +278,35 @@ def catalogs():
  a.add_elf(EX/'transitions/capture.elf',['.text_color','.widget_helpers'],4)
  a.add_elf(EX/'transitions/capture.elf',['.widget_spans'],4)
  a.add_elf(EX/'transitions/capture.elf',['.badge'],32)
+ a.add_elf(EX/'transitions/capture.elf',['.preview_glass'],256)
+ # Two mixin copies share buildBackground's name and code shape; follow the
+ # shortcut copy through _addFolderBgAnim's validated call.
+ a.call_targets[0x18685e0]=0x1868cd8
+ # The RepaintBoundary allocation stub has no symbol; follow its validated call.
+ a.call_targets[0x1a89858]=0x15f1508
  # The allocation-free black text adapter writes only a fresh Color's RGB.
  for pc in [0x188cde8,0x188ce08,0x188ce24,0x188ce40]:
   value=immediate(struct.unpack('<I',a.model.image.read(pc,4))[0])
   a.constraints.append((32,a.model.add(pc),-1,value))
  a.add_elf(EX/'transitions/capture.elf',['.capture_config','.capture_meta','.bridge'],6)
+ # The shortcut copy of buildBackground and its closure share a name and
+ # code shape with another mixin copy. Reach them from _addFolderBgAnim's call;
+ # check the closure context layout and the boxed-double header used by
+ # preview_radius.
+ background=a.model.add(0x18685e0,frames=False,window=(0,10))
+ a.model.anchors[background].mode=1;a.model.anchors[background].dependency=a.model.add(0x1868cd8)
+ def relative_site(pc,dependency,base,frames,window):
+  index=a.model.add(pc,frames=frames,window=window);anchor=a.model.anchors[index]
+  anchor.mode=9;anchor.dependency=dependency;anchor.delta=pc-base
+  return index
+ radius_call=relative_site(0x1868758,background,0x18685e0,True,(10,4))
+ # The closure's own context stores: parent link and first variable.
+ for pc,value in [(0x1868674,0xb),(0x1868738,0xf)]:a.constraints.append((256,relative_site(pc,radius_call,0x1868758,False,(2,2)),-1,value))
+ for pc,value in [(0x155ff8c,0xe15c),(0x155ff90,0x30000),(0x155ff9c,0x17)]:a.constraints.append((256,a.model.add(pc,frames=False),-1,value))
+ # Preview keys: _buildIconItem's closure context holds the item controller;
+ # both SF capture functions keep the controller in the frame slot read by
+ # the preview capture fallback.
+ for pc,value in [(0x155ff60,-0x40),(0x155ffa4,0x1b),(0x1b482b4,-0x18),(0x1c89c2c,-0x128)]:a.constraints.append((256,a.model.add(pc,frames=False),-1,value))
  rows=json.loads((EX/'transitions/profile.json').read_text())['patches'];a.add_rows(rows,len(json.loads((EX/'icons/profile.json').read_text())['patches']))
  span_guard=a.model.add(0xd0fae4)
  for pc,when in [(0xd0fa54,False),(0xd0fae0,False),(0xd0fae4,True),(0x2009040,True)]:
@@ -289,7 +316,7 @@ def catalogs():
  # rearrange the instructions that consume the result.
  for pc in [0x1199524,0x1197fc4,0x11a2c40,0x11a5f0c]:
   a.model.named_call(pc,'_ImageViewState._applyImageAlphaIfNeeded',delta=4)
- for name,group in [('ImageFilterGroup.processAll',1),('IconRenderer.renderThemed',1),('OffsetLayer._createSceneForImage',2),('IconCaptureUtil._imageToResult',2),('ShortcutIconWidget._addMessage',2),('AppInfoModel.getcomponentNameString',2)]:
+ for name,group in [('ImageFilterGroup.processAll',1),('IconRenderer.renderThemed',1),('OffsetLayer._createSceneForImage',2),('IconCaptureUtil._imageToResult',2),('ShortcutIconWidget._addMessage',2),('ShortcutIconWidget.buildDesktopIcon',256),('FolderPreviewIcon._buildIconItem',256),('_RepaintBoundaryAppBar.build',256),('AppInfoModel.getcomponentNameString',2)]:
   function=a.model.image.names[name][0];pc=function[0]+8
   grows=name=='ImageFilterGroup.processAll'
   anchor=a.model.add(pc,frames=not grows)

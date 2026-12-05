@@ -45,6 +45,7 @@ linked=ELFFile(open(H/'capture.elf','rb'))
 # into a private range at runtime. The limits bound each section's link slot.
 limits={'.capture_root':0xac8,'.widget_helpers':0x300,'.capture_meta':0x25c,'.hooks':0xe0,'.capture_small':0x1d8,'.limit_test':0xc0,'.bridge':0x140,'.text_color':0xe4}
 limits['.badge']=64
+limits['.preview_glass']=640
 if flags:limits.update({'.capture_config':156,'.widget_spans':12,'.widget_wrap':96,'.widget_image_filter':20,'.maml_repaint':64,'.material_scene':64,'.material_scroll':64,'.detached_capture':4096,'.icon_retake':64,'.icon_register':64})
 for sec in linked.iter_sections():
  if sec['sh_type']in ['SHT_REL','SHT_RELA']:assert sec['sh_size']==0
@@ -55,6 +56,15 @@ for name,limit in limits.items():
  print(name,len(code),'bytes')
 symbols={s.name:s['st_value']for s in linked.get_section_by_name('.symtab').iter_symbols()}
 for va,name in [(0x1592d58,'badge_text'),(0x1592e94,'badge_background')]:patch(va,branch(va,symbols[name]),'Optional white notification badges with black text')
+for va,name in [(0x156014c,'preview_glass_pair'),(0x156055c,'preview_glass_default')]:patch(va,branch(va,symbols[name]),'Folder preview icons: desktop shortcut glass background')
+for va,name in [(0x1868a4c,'preview_background_resume'),(0x1868adc,'preview_stack_done')]:patch(va,branch(va,symbols[name]),'Folder preview icons: continue the desktop glass Stack for preview frames')
+patch(0x1868758,branch(0x1868758,symbols['preview_radius'],True),'Folder preview icons: glass corner radius for the preview size')
+word=struct.unpack('<I',read(0xaef9dc,4))[0];assert word==0xf85f03a0,hex(word)
+patch(0xaef9dc,struct.pack('<I',0x9100c2c0),'Folder preview icons: keep live glass previews while the workspace scrolls instead of the preview snapshot')
+patch(0x15f150c,branch(0x15f150c,symbols['preview_boundary_ready']),'Folder preview icons: capture boundary with a per-controller preview key for SF launch and return')
+for va,name in [(0x1b482dc,'preview_capture_layers'),(0x1c89c58,'preview_capture_window')]:
+ assert read(va,4)==bytes.fromhex('e30316aa'),hex(va)
+ patch(va,branch(va,symbols[name]),'Folder preview icons: capture the preview boundary when the icon capture key has no element')
 sites=[(0x16a3c2c,'capture_transform'),(0x9e2740,'root_gateway'),(0x9e2754,'refresh_path'),(0x16a387c,'force_path'),(0x16a3930,'stop_after_path'),(0x16a3620,'capture_image_filter'),(0x16a4c6c,'capture_color_filter'),(0x16a4e74,'capture_shader_mask'),(0x16a3ec0,'capture_opacity'),(0x1a7f0d4,'mark_floor'),(0x1a7f244,'mark_ceil'),(0x1b493ac,'result_gateway'),(0x1c8a790,'bytes_gateway'),(0xa1055c,'clone_pack'),(0xa10588,'clone_unpack')]
 for va,name in sites:patch(va,branch(va,symbols[name]),'Keep wallpaper sampling in the full viewport; crop pixels before native SF drawing')
 patch(0x1c89bc8,branch(0x1c89bc8,symbols['source_controller_tag']),'Resolve recommendation icon controllers using the exact flight source identity')

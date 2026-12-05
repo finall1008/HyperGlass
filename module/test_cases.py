@@ -15,12 +15,13 @@ APK_LIB = '!/lib/arm64-v8a/libapp.so'
 REFERENCE = REFS / 'launcher-801030308'
 ENGINE = REFS / 'launcher-801027722/libhyper_os_flutter.so'
 MAML = REFS / 'launcher-801027722/librust_maml_sdk.so'
-FULL = 247
+FULL = 503
 # Fixture mode -> feature groups it must disable on the reference launcher.
 APP_FAILURES = {
     'core-layout': 2, 'scene-view-layout': 2, 'maml-repaint-layout': 2, 'sf-return-layout': 2,
     'material-scene-layout': 2, 'detached-capture-identity': 2, 'workspace-scroll-layout': 2,
-    'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2, 'badge-layout': 32, 'icon-layout': 1,
+    'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2, 'badge-layout': 32, 'icon-layout': 1 | 256,
+    'preview-layout': 256,
 }
 ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout')
 # Engine fixture mode -> impeller::Context slots the resolver must decode.
