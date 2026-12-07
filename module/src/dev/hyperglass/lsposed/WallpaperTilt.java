@@ -31,7 +31,8 @@ final class WallpaperTilt implements SensorEventListener {
  private static final float RANGE=0.35f;      // rotation (rad) that reaches the peak
  private static final float RECENTER=2f;      // reference attitude follow time (s)
  private static final float FOLLOW=0.08f;     // output smoothing (s)
- private static final float FADE=0.25f;       // enter / leave home (s)
+ private static final float FADE=0.25f;       // enter / leave home, catch-up after a freeze (s)
+ private static final long CATCH_UP_NS=400_000_000L;
  private static final long IDLE_NS=1_000_000_000L;
  private static final int PERIOD_US=16_667;
  private final XposedInterface xposed;
@@ -40,7 +41,7 @@ final class WallpaperTilt implements SensorEventListener {
  private Method inTransition;private Field transitions;
  private final Field lastHScale,lastVScale,lastPosition;private final Method updateScale,schedule;
  private final Set<Object> windows=Collections.newSetFromMap(new WeakHashMap<>());
- private Object miuiAnimation;private Method miuiAnimating;private boolean pendingRefresh,wasMoving;
+ private Object miuiAnimation;private Method miuiAnimating;private boolean pendingRefresh,wasMoving;private long frozenUntil;
  private volatile Object controller;
  private volatile float outX,outY;
  private volatile boolean stopped; // an unexpected error turns every hook into a pass-through
@@ -220,7 +221,12 @@ final class WallpaperTilt implements SensorEventListener {
   float sx=-(float)Math.tanh(2f*d[1]/RANGE),sy=(float)Math.tanh(2f*d[0]/RANGE);
   try{
    synchronized(globalLock.get(service.get(c))){
-    if(moving(c)){wasMoving=true;return;} // keep the transition's wallpaper where it is
+    // Keep the wallpaper where a transition or HyperOS's zoom animation (Recents,
+    // which needs no window transition) puts it: that animation writes the
+    // surface matrix every frame from its own interpolated zoom, and a
+    // WindowManager write in between would show the final zoom for a frame.
+    if(moving(c)){wasMoving=true;frozenUntil=e.timestamp+CATCH_UP_NS;return;}
+    if(miuiAnimating()){frozenUntil=e.timestamp+CATCH_UP_NS;return;}
     if(wasMoving){wasMoving=false;pendingRefresh=true;}
     if(pendingRefresh&&enabled&&!miuiAnimating()){pendingRefresh=false;reassert(c);}
     boolean home=isHome(c);
@@ -231,7 +237,8 @@ final class WallpaperTilt implements SensorEventListener {
      case 3:tx=-sy;ty=-sx;break;
      default:tx=sx;ty=-sy;break;  // pixel y grows downwards
     }
-    float follow=dt<=0f?1f:1f-(float)Math.exp(-dt/FOLLOW),fade=dt<=0f?0f:1f-(float)Math.exp(-dt/FADE);
+    // After a freeze the attitude may have moved on; glide there instead of snapping.
+    float follow=dt<=0f?1f:1f-(float)Math.exp(-dt/(e.timestamp<frozenUntil?FADE:FOLLOW)),fade=dt<=0f?0f:1f-(float)Math.exp(-dt/FADE);
     x+=(tx-x)*follow;y+=(ty-y)*follow;
     boolean on=home&&enabled;
     amount+=((on?1f:0f)-amount)*fade;
