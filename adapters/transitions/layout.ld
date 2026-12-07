@@ -98,3 +98,6 @@ layers_capture_found = 0x1b482e4;
 layers_capture_none = 0x1b482f0;
 window_capture_found = 0x1c89c60;
 window_capture_none = 0x1c89c6c;
+large_glass_return = 0x1867868;
+large_glass_continue = 0x186786c;
+desktop_message_call = 0x1868b00;

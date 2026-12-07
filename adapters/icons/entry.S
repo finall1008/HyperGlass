@@ -21,6 +21,19 @@ entry:
  mov x16,sp
  str x16,[x15,#240]
  mov x19,x15
+ // processAll keeps the source Image's width and height in these slots.
+ mov x17,#-0x128
+ ldr x2,[x29,x17]
+ mov x17,#-0x120
+ ldr x3,[x29,x17]
+ // Large icons pass their image as processAll's receiver; the image is the
+ // first variable of processAll's context.
+ mov x17,#-0x110
+ ldr x17,[x29,x17]
+ ldur w17,[x17,#0xf]
+ ldur x4,[x29,#-0x100]
+ cmp w4,w17
+ cset x4,eq
  mov x0,x1
  ldur w1,[x0,#0x13]
  asr w1,w1,#1

@@ -1213,6 +1213,8 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
    }
   }
  }
+ // Preview and large icon glass ride the SF capture pipeline of group 2.
+ if(!(ready&2u))ready&=~uint32_t(HG_PREVIEW_GLASS);
  for(size_t i=0;i<program.unit_count;i++){
   const auto&unit=program.units[i];if(!selected[i]||!(ready&unit.group))continue;
   if(unit.shadow){
@@ -1225,6 +1227,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
   uintptr_t begin=locations[i]&~uintptr_t(page-1),end=(locations[i]+unit.size+page-1)&~uintptr_t(page-1);
   if(mprotect(reinterpret_cast<void*>(begin),end-begin,PROT_READ|PROT_EXEC)){ready&=~uint32_t(unit.group);out.diagnostic+="private adapter execute protection failed; ";}
  }
+ if(!(ready&2u))ready&=~uint32_t(HG_PREVIEW_GLASS);
  bool shadow_used=false;for(size_t i=0;i<program.unit_count;i++)if(selected[i]&&program.units[i].shadow&&(ready&program.units[i].group))shadow_used=true;
  if(allocate&&out.shadow&&!shadow_used){munmap(reinterpret_cast<void*>(out.shadow),out.shadow_size);out.shadow=0;out.shadow_size=0;out.adapter_pages.clear();}
  out.patches.erase(std::remove_if(out.patches.begin(),out.patches.end(),[&](const Patch&p){return !(ready&p.group);}),out.patches.end());out.ready=ready;

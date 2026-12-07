@@ -86,9 +86,10 @@ class Catalog:
    # separate ABI checks for vector and compound drawables.
    if va in [0x18072a8,0x1807348,0xc5c000,0x119800c,0x1199580,0x1199b64,0x19b08dc,0x19b0f04]:group=16
    if va==0x137a9fc:group=64
-   # Folder preview glass has its own group; the resolver keeps it only with
-   # the icon style whose shortcut glass it reuses.
-   if va in [0x156014c,0x156055c,0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1b482dc,0x1c89c58]:group=256
+   # Folder preview and theme large icon glass have their own group; the
+   # resolver keeps it only with the icon style whose shortcut glass and
+   # processor it reuses and the SF capture that carries it.
+   if va in [0x156014c,0x156055c,0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1b482dc,0x1c89c58,0x1867868,0x1868afc,0x1c36d84,0x1c36dc0,0xeb9398]:group=256
    if va==0x11b72c0:group=128
    control=va in [0x1a2518c,0x1c89c3c,0x1588534,0x158853c,0x1588730,0x15888a8,0x19b0f04]
    anchor=self.model.add(va,frames=False if control else None,control=control)
@@ -253,10 +254,13 @@ def snapshot_anchors(model):
   ((0,0,1,5),(1,0,2,5),(2,0,3,5),(0,5,5,5),(5,0,6,5),(6,0,7,0),(0,5,12,5)))
  # Find the one-cell decision and the positive exit from the final
  # dispatcher separately. Other geometry checks can appear between them.
- model.operand_sequence(0xeb93a4,0xeb9384,
-  (0xffffffe0,0xfffffc1f,0xffffffff,0xfffffc00,0xfffffc1f,
+ one_cell=((0xffffffe0,0xfffffc1f,0xffffffff,0xfffffc00,0xfffffc1f,
    0xffffffff,0xfffffc00,0xfffffc1f,*([0xffffffff]*5)),
   ((0,0,1,5),(3,0,4,5),(3,5,6,5),(6,0,7,5)))
+ # Large icons leave the span check at its first rejection and continue at
+ # the one-cell branch's original destination, the irregular-artwork guard.
+ for pc in (0xeb93a4,0xeb9398):model.operand_sequence(pc,0xeb9384,*one_cell)
+ model.branch_destination(0xeb93b8,0xeb93a4,0,(0,6))
  model.operand_sequence(0xeb940c,0xeb93e4,
   (0xfffffc00,0xfffffc00,0xff80001f,*([0xffffffff]*11)),
   ((0,0,1,5),(1,0,2,5)))
@@ -307,6 +311,14 @@ def catalogs():
  # both SF capture functions keep the controller in the frame slot read by
  # the preview capture fallback.
  for pc,value in [(0x155ff60,-0x40),(0x155ffa4,0x1b),(0x1b482b4,-0x18),(0x1c89c2c,-0x128)]:a.constraints.append((256,a.model.add(pc,frames=False),-1,value))
+ # Large icons: _buildLargeIconSized's SizedBox holds the artwork child and
+ # the boxed width and height; its ClipRRect keeps the BorderRadius whose four
+ # Radius fields share the resolved radius in the Radius x field.
+ for pc,value in [(0x1868294,0xb),(0x186825c,0xf),(0x186828c,0x13),(0x186821c,0xf),(0x1868238,0xb),(0x1868200,7),(0x1868204,0xb),(0x1868208,0xf),(0x186820c,0x13),(0x18681e8,7)]:a.constraints.append((256,a.model.add(pc,frames=False),-1,value))
+ # The icon processor reads the source Image's width and height from the
+ # processAll frame slots filled before toByteData; the receiver slot and the context's
+ # image mark large icons.
+ for pc,value in [(0x1a28f20,0xf),(0x1a28f24,-0x128),(0x1a28f2c,0x17),(0x1a28f30,-0x120),(0x1a28df4,-0x100),(0x1a28e14,-0x110),(0x1a28e1c,0xf)]:a.constraints.append((1,a.model.add(pc,frames=False),-1,value))
  rows=json.loads((EX/'transitions/profile.json').read_text())['patches'];a.add_rows(rows,len(json.loads((EX/'icons/profile.json').read_text())['patches']))
  span_guard=a.model.add(0xd0fae4)
  for pc,when in [(0xd0fa54,False),(0xd0fae0,False),(0xd0fae4,True),(0x2009040,True)]:

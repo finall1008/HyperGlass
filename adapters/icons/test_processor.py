@@ -7,14 +7,15 @@ import unicorn.arm64_const as R
 from PIL import Image,ImageDraw
 HERE=Path(__file__).resolve().parent
 e=ELFFile((HERE/'processor.elf').open('rb'));code=e.get_section_by_name('.text').data()
-def execute(data):
+def execute(data,w=None,h=None,large=False):
+ if w is None:w=h=int((len(data)//4)**0.5)
  u=Uc(UC_ARCH_ARM64,UC_MODE_ARM);u.mem_map(0x2007000,0x2000);u.mem_write(0x20078c4,code)
  u.mem_map(0x2000000,4096);u.mem_write(0x2000120,e.get_section_by_name('.text.helper').data())
  u.mem_map(0x200000,0x20000);u.mem_map(0x300000,0x110000);u.mem_map(0x500000,4096)
  obj=0x300001;u.mem_write(obj+0x13,struct.pack('<I',len(data)*2));u.mem_write(obj+0x17,data)
  regs=[getattr(R,f'UC_ARM64_REG_X{i}')for i in range(31)]
  for i,r in enumerate(regs):u.reg_write(r,0x600000+i*16)
- u.reg_write(regs[29],0x21f800);u.reg_write(regs[1],obj);u.reg_write(regs[15],0x21f000);u.reg_write(regs[30],0x500000);u.reg_write(R.UC_ARM64_REG_SP,0x21e000)
+ u.mem_write(0x21f800-0x128,struct.pack('<qq',w,h));u.mem_map(0x700000,4096);u.mem_write(0x700000+0xf,struct.pack('<I',0x780001));u.mem_write(0x21f800-0x110,struct.pack('<Q',0x700000));u.mem_write(0x21f800-0x100,struct.pack('<Q',0x780001 if large else 0x600000+22*16));u.reg_write(regs[29],0x21f800);u.reg_write(regs[1],obj);u.reg_write(regs[15],0x21f000);u.reg_write(regs[30],0x500000);u.reg_write(R.UC_ARM64_REG_SP,0x21e000)
  saved=[u.reg_read(r)for r in regs]
  u.emu_start(0x20078c4,0x500000,count=max(4000000,len(data)*400))
  assert u.reg_read(R.UC_ARM64_REG_PC)==0x500000
@@ -55,3 +56,21 @@ for x,y in [(0,0),(63,0),(0,63),(63,63),(2,2),(61,61)]:assert out[(y*64+x)*4+3]=
 assert 0<out[(4*64+4)*4+3]<220
 assert out[(32*64+32)*4+3]==222
 print('PASS: full-bleed foreground clipped to antialiased rounded corners without changing center artwork')
+# Theme large icons: 1x2 and 2x1 artwork keeps the same plate removal and a
+# rounded outline from the shorter side; mismatched dimensions stay untouched.
+for w,h in [(128,64),(64,128)]:
+ im=Image.new('RGBA',(w,h),(255,208,0,255));ImageDraw.Draw(im).rectangle((w//2-8,h//2-8,w//2+8,h//2+8),fill=(0,0,0,255))
+ out=execute(im.tobytes(),w,h)
+ c=((h//2)*w+w//2)*4;assert out[c+3]==222 and out[c:c+3]==bytes([255]*3)
+ k=((h//2)*w+w//2-20)*4 if w>h else ((h//2-20)*w+w//2)*4;assert out[k+3]==18
+ for x,y in [(0,0),(w-1,0),(0,h-1),(w-1,h-1)]:assert out[(y*w+x)*4+3]==0
+ assert execute(im.tobytes(),h,w+1)==im.tobytes()
+# Large icons: no base plate and no outline; the foreground is unchanged.
+im=Image.new('RGBA',(128,64),(255,208,0,255));ImageDraw.Draw(im).rectangle((56,24,72,40),fill=(0,0,0,255))
+out=execute(im.tobytes(),128,64,True)
+assert out[(32*128+64)*4+3]==220 and out[(32*128+30)*4+3]==0
+assert out[(32*128+64)*4:(32*128+64)*4+3]==bytes([255]*3)
+im=Image.new('RGBA',(64,64),(15,60,220,255))
+for x,y in [(32,4),(32,59),(4,32),(59,32)]:im.putpixel((x,y),(0,0,0,0))
+out=execute(im.tobytes(),64,64,True);assert all(out[(y*64+x)*4+3]==220 for x,y in [(0,0),(63,63),(2,2)])
+print('PASS: rectangular large icon plates and dimension validation')

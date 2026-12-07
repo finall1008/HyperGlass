@@ -17,10 +17,13 @@ ENGINE = REFS / 'launcher-801027722/libhyper_os_flutter.so'
 MAML = REFS / 'launcher-801027722/librust_maml_sdk.so'
 FULL = 503
 # Fixture mode -> feature groups it must disable on the reference launcher.
+# Preview and large icon glass (256) also follow the icon style (1) and the SF
+# capture group (2).
 APP_FAILURES = {
-    'core-layout': 2, 'scene-view-layout': 2, 'maml-repaint-layout': 2, 'sf-return-layout': 2,
-    'material-scene-layout': 2, 'detached-capture-identity': 2, 'workspace-scroll-layout': 2,
-    'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2, 'badge-layout': 32, 'icon-layout': 1 | 256,
+    'core-layout': 2 | 256, 'scene-view-layout': 2 | 256, 'maml-repaint-layout': 2 | 256,
+    'sf-return-layout': 2 | 256, 'material-scene-layout': 2 | 256,
+    'detached-capture-identity': 2 | 256, 'workspace-scroll-layout': 2 | 256,
+    'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2 | 256, 'badge-layout': 32, 'icon-layout': 1 | 256,
     'preview-layout': 256,
 }
 ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout')

@@ -36,6 +36,11 @@ def taken(va):
  return branch(va,target)
 patch(0xeb9300,taken(0xeb9300),'Validate complete shortcut geometry without requiring the legacy bitmap eligibility flag')
 patch(0xeb93a4,struct.pack('<I',0x54000000|(((0xeb940c-0xeb93a4)//4)<<5)),'Capture the attached boundary of one-cell shortcuts, including live layered artwork')
+# Theme large icons of every span reach the original irregular-artwork guard
+# (icons without the theme icon mask) instead of the one-cell span check;
+# masked ones use the attached-boundary capture, so flights keep their glass.
+assert read(0xeb9398,4)==struct.pack('<I',0x54000081)
+patch(0xeb9398,struct.pack('<I',0x54000000|(((0xeb93b8-0xeb9398)//4)<<5)|1),'Large icons: route masked theme large icons through the shortcut SF capture')
 boundary=ELFFile(open(H/'boundary.elf','rb'))
 s=boundary.get_section_by_name('.message');patch(s['sh_addr'],s.data(),'Complete keyed icon boundary; preserve allocation PCs and notification wrapping')
 patch(0x15f1510,branch(0x15f1510,0x2006360),'Set the icon capture key through the existing boundary allocator')
@@ -45,7 +50,7 @@ linked=ELFFile(open(H/'capture.elf','rb'))
 # into a private range at runtime. The limits bound each section's link slot.
 limits={'.capture_root':0xac8,'.widget_helpers':0x300,'.capture_meta':0x25c,'.hooks':0xe0,'.capture_small':0x1d8,'.limit_test':0xc0,'.bridge':0x140,'.text_color':0xe4}
 limits['.badge']=64
-limits['.preview_glass']=640
+limits['.preview_glass']=832
 if flags:limits.update({'.capture_config':156,'.widget_spans':12,'.widget_wrap':96,'.widget_image_filter':20,'.maml_repaint':64,'.material_scene':64,'.material_scroll':64,'.detached_capture':4096,'.icon_retake':64,'.icon_register':64})
 for sec in linked.iter_sections():
  if sec['sh_type']in ['SHT_REL','SHT_RELA']:assert sec['sh_size']==0
@@ -58,6 +63,9 @@ symbols={s.name:s['st_value']for s in linked.get_section_by_name('.symtab').iter
 for va,name in [(0x1592d58,'badge_text'),(0x1592e94,'badge_background')]:patch(va,branch(va,symbols[name]),'Optional white notification badges with black text')
 for va,name in [(0x156014c,'preview_glass_pair'),(0x156055c,'preview_glass_default')]:patch(va,branch(va,symbols[name]),'Folder preview icons: desktop shortcut glass background')
 for va,name in [(0x1868a4c,'preview_background_resume'),(0x1868adc,'preview_stack_done')]:patch(va,branch(va,symbols[name]),'Folder preview icons: continue the desktop glass Stack for preview frames')
+patch(0x1867868,branch(0x1867868,symbols['large_glass']),'Large icons: desktop shortcut glass behind the sized theme artwork')
+assert read(0x1868afc,4)==bytes.fromhex('e10302aa')
+patch(0x1868afc,branch(0x1868afc,symbols['large_stack_stored']),'Large icons: resume after the glass Stack becomes the SizedBox child')
 patch(0x1868758,branch(0x1868758,symbols['preview_radius'],True),'Folder preview icons: glass corner radius for the preview size')
 word=struct.unpack('<I',read(0xaef9dc,4))[0];assert word==0xf85f03a0,hex(word)
 patch(0xaef9dc,struct.pack('<I',0x9100c2c0),'Folder preview icons: keep live glass previews while the workspace scrolls instead of the preview snapshot')

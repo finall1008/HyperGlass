@@ -44,6 +44,16 @@ patch(0x1a29034,branch(0x1a29034,0x1a29734),'Proceed directly to original premul
 word=struct.unpack('<I',read(0x1a2518c,4))[0];assert word&0x7e000000==0x36000000
 patch(0x1a2518c,branch(0x1a2518c,0x1a2518c+((((word>>5)&0x3fff)^0x2000)-0x2000)*4),'Use the existing themed renderer and async safepoints for default icons as well')
 patch(0x1a25688,struct.pack('<IIII',0x928029f1,0xf8316ba2,0x928028f1,0xf8316bb6)+branch(0x1a25698,0x1a258f8),'Return the normalized image through original cleanup; omit theme background recomposition')
+# Theme large icons are decoded by MamlIconsHelper.getLargeIconImage, which
+# never reaches IconComposer. Its last awaited call composes the work-profile
+# badge; that call site and its await run the image through the normalized
+# ImageFilterGroup.processAll at its own size (the themed renderer would scale
+# it to the one-cell icon size). The patched processAll ignores its receiver
+# (default icons pass null); large icons pass the image itself, which marks
+# them for the processor.
+assert read(0x1c36dc0,12)==struct.pack('<III',0xf85f03a1,0xaa0003e2,0x9400000a)
+patch(0x1c36d84,branch(0x1c36d84,0x1c36dc0),'Large icons: normalize the final image at the awaited badge composition')
+patch(0x1c36dc0,struct.pack('<II',0xf85f03a1,0xaa0103e2)+branch(0x1c36dc8,0x1a28de4,True),'Large icons: normalize the decoded image through ImageFilterGroup.processAll at its own size')
 profile['scope']='Runtime color-distance foreground normalization over native glass; Launcher 801030308'
 (HERE/'profile.json').write_text(json.dumps(profile,indent=2)+'\n')
 (HERE/'patches.txt').write_text(''.join(f"{p['vaddr']} {p['expected']} {p['replacement']}\n" for p in profile['patches']))

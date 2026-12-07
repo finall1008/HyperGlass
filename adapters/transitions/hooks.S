@@ -536,7 +536,7 @@ badge_white_pool:
  b badge_background_continue
 
 .section .preview_glass,"ax"
-.global preview_glass_pair,preview_glass_default,preview_background_resume,preview_stack_done,preview_radius,preview_boundary_ready,preview_capture_layers,preview_capture_window
+.global preview_glass_pair,preview_glass_default,preview_background_resume,preview_stack_done,preview_radius,preview_boundary_ready,preview_capture_layers,preview_capture_window,large_glass,large_stack_stored
 // Folder preview icons receive the desktop shortcut glass inside the icon's
 // hero, so launch and return animations move the glass with the foreground.
 // The adapter re-enters buildDesktopIcon's background-and-icon Stack with that
@@ -547,16 +547,18 @@ badge_white_pool:
 preview_glass_pair:
  adrp x30,preview_pair_return
  add x30,x30,:lo12:preview_pair_return
- b preview_glass_frame
+ b preview_glass_width
 preview_glass_default:
  adrp x30,preview_default_return
  add x30,x30,:lo12:preview_default_return
-preview_glass_frame:
+ b preview_glass_width
+preview_glass_width:
  // buildBackground keeps its receiver only in the closure context. Pass the
  // preview width box there; preview_radius sizes the corners from it.
  ldur x16,[x29,#-0x40]
  ldur w1,[x16,#0x17]
  add x1,x1,x28,lsl #32
+preview_glass_frame:
  stp x29,x30,[x15,#-16]!
  mov x29,x15
  sub x15,x15,#0x20
@@ -567,8 +569,77 @@ preview_glass_frame:
  adrp x30,desktop_background_return
  add x30,x30,:lo12:desktop_background_return
  b desktop_build_background
+// Theme large icons build their sized artwork without the shortcut Stack.
+// Re-enter the same background-and-icon Stack; the caller PC is
+// BigShortcutIconWidget's return from _buildLargeIconSized, whose stack map
+// covers that frame here. The glass sits under the artwork inside that
+// function's SizedBox: the frame's receiver slot holds the SizedBox, so the
+// desktop code stores the Stack as its child with the original write barrier.
+large_glass:
+ // The background receiver sizes the glass corners. Masked artwork is clipped
+ // by a ClipRRect whose BorderRadius holds the launcher's resolved large icon
+ // radius in four identical Radius fields; pass it on. Unclipped artwork
+ // passes the shorter of the SizedBox's boxed width and height.
+ ldur w2,[x0,#0xb]
+ add x2,x2,x28,lsl #32
+ ldur w1,[x2,#0xf]
+ add x1,x1,x28,lsl #32
+ tbz w1,#0,large_glass_size
+ ldur w17,[x1,#7]
+ cmp w17,w22
+ b.eq large_glass_size
+ tbz w17,#0,large_glass_size
+ ldur w3,[x1,#0xb]
+ cmp w3,w17
+ b.ne large_glass_size
+ ldur w3,[x1,#0xf]
+ cmp w3,w17
+ b.ne large_glass_size
+ ldur w3,[x1,#0x13]
+ cmp w3,w17
+ b.eq large_glass_frame
+large_glass_size:
+ ldur w1,[x0,#0xf]
+ add x1,x1,x28,lsl #32
+ ldur w16,[x0,#0x13]
+ add x16,x16,x28,lsl #32
+ ldur d0,[x1,#7]
+ ldur d1,[x16,#7]
+ fcmp d1,d0
+ csel x1,x16,x1,mi
+large_glass_frame:
+ adrp x30,large_glass_return
+ add x30,x30,:lo12:large_glass_return
+ stp x29,x30,[x15,#-16]!
+ mov x29,x15
+ sub x15,x15,#0x20
+ stur x0,[x29,#-0x10]
+ ldur w16,[x0,#0xb]
+ add x16,x16,x28,lsl #32
+ stur x16,[x29,#-8]
+ stur x22,[x29,#-0x18]
+ stur x22,[x29,#-0x20]
+ adrp x30,desktop_background_return
+ add x30,x30,:lo12:desktop_background_return
+ b desktop_build_background
+large_stack_stored:
+ ldr x16,[x29,#8]
+ adrp x17,large_glass_return
+ add x17,x17,:lo12:large_glass_return
+ cmp x16,x17
+ b.ne large_stack_replay
+ mov x15,x29
+ ldp x29,x30,[x15],#16
+ b large_glass_continue
+large_stack_replay:
+ mov x1,x2
+ b desktop_message_call
 preview_background_resume:
  ldr x16,[x29,#8]
+ adrp x17,large_glass_return
+ add x17,x17,:lo12:large_glass_return
+ cmp x16,x17
+ b.eq preview_background_store
  adrp x17,preview_pair_return
  add x17,x17,:lo12:preview_pair_return
  cmp x16,x17
@@ -667,9 +738,28 @@ preview_radius:
  ldur w17,[x16,#-1]
  ubfx w17,w17,#12,#20
  cmp w17,#0x3e
- b.ne preview_radius_original
+ b.ne preview_radius_border
  ldur d0,[x16,#7]
  b folder_radius_by_size
+preview_radius_border:
+ // A large icon passes the BorderRadius of its artwork clip: four identical
+ // Radius fields. Use that resolved radius directly.
+ ldur w17,[x16,#7]
+ cmp w17,w22
+ b.eq preview_radius_original
+ tbz w17,#0,preview_radius_original
+ ldur w0,[x16,#0xb]
+ cmp w0,w17
+ b.ne preview_radius_original
+ ldur w0,[x16,#0xf]
+ cmp w0,w17
+ b.ne preview_radius_original
+ ldur w0,[x16,#0x13]
+ cmp w0,w17
+ b.ne preview_radius_original
+ add x17,x17,x28,lsl #32
+ ldur d0,[x17,#7]
+ ret
 preview_radius_original:
  b folder_radius_by_type
 preview_capture_layers:
