@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -15,7 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 public final class MainActivity extends Activity {
  private ComponentName launcherAlias;
- private Button toggle,monochrome,badges;
+ private Button toggle,monochrome,badges,tilt,tiltLevel;
  private File monochromeSetting,badgeSetting;
  @Override public void onCreate(Bundle state) {
   super.onCreate(state);
@@ -26,7 +27,7 @@ public final class MainActivity extends Activity {
   layout.setPadding(pad,pad,pad,pad);
   TextView text=new TextView(this);
   text.setTextSize(18);
-  text.setText("HyperGlass 1.0.13\n\n在 LSPosed / Vector 中启用本模块，作用域选择系统桌面（com.miui.home），然后重启系统桌面。\n\n包含单色玻璃图标、动态日历和时钟、文件夹、MAML 及普通 Android 小组件。\n\n需要支持 HyOS 原生进程的框架和 Modern API 102。自动读取当前桌面及渲染库，通过方法符号、ARM64 语义与调用关系定位。类编号、关键字段和栈槽随当前二进制推导。遇到缺失或多义匹配时停用相应功能并记录原因。\n\n模块启停后需重启桌面；卸载模块后重启桌面即可恢复。运行诊断见日志标签 HyperGlass。");
+  text.setText("HyperGlass "+versionName()+"\n\n在 LSPosed / Vector 中启用本模块，作用域选择系统桌面（com.miui.home）和系统框架，然后重启手机。\n\n包含单色玻璃图标、动态日历和时钟、文件夹、MAML 及普通 Android 小组件。\n\n需要支持 HyOS 原生进程的框架和 Modern API 102。自动读取当前桌面及渲染库，通过方法符号、ARM64 语义与调用关系定位。类编号、关键字段和栈槽随当前二进制推导。遇到缺失或多义匹配时停用相应功能并记录原因。\n\n模块启停后需重启桌面；卸载模块后重启桌面即可恢复。运行诊断见日志标签 HyperGlass。");
   layout.addView(text);
   toggle=new Button(this);
   toggle.setOnClickListener(view->setLauncherHidden(!isLauncherHidden()));
@@ -51,12 +52,28 @@ public final class MainActivity extends Activity {
   badgeHint.setTextSize(14);
   badgeHint.setText("开启后通知角标显示为白底黑字；关闭后使用系统配色。修改后重启系统桌面生效。");
   layout.addView(badgeHint);
+  tilt=new Button(this);
+  tilt.setOnClickListener(view->{TiltSettings.store(this,!TiltSettings.enabled(this),TiltSettings.level(this));updateTilt();});
+  layout.addView(tilt,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+  tiltLevel=new Button(this);
+  tiltLevel.setOnClickListener(view->{TiltSettings.store(this,TiltSettings.enabled(this),(TiltSettings.level(this)+1)%TiltSettings.LEVELS);updateTilt();});
+  layout.addView(tiltLevel,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+  TextView tiltHint=new TextView(this);
+  tiltHint.setTextSize(14);
+  tiltHint.setText("桌面壁纸随机身倾斜平移，静止后自动回中。需要在 LSPosed / Vector 中同时勾选系统框架作用域，勾选后重启手机生效；开关和幅度修改后立即生效。");
+  layout.addView(tiltHint);
   ScrollView scroll=new ScrollView(this);
   scroll.addView(layout);
+  scroll.setOnApplyWindowInsetsListener((view,insets)->{
+   android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+   layout.setPadding(pad+bars.left,pad+bars.top,pad+bars.right,pad+bars.bottom);
+   return insets;
+  });
   setContentView(scroll);
   updateToggle();
   updateMonochrome();
   updateBadges();
+  updateTilt();
  }
  private boolean isBadgeMonochrome() {
   try {
@@ -76,6 +93,18 @@ public final class MainActivity extends Activity {
  }
  private void updateBadges() {
   badges.setText(isBadgeMonochrome()?"通知角标白底黑字：已开启":"通知角标白底黑字：已关闭");
+ }
+ private String versionName() {
+  try {
+   return getPackageManager().getPackageInfo(getPackageName(),0).versionName;
+  } catch (PackageManager.NameNotFoundException e) {
+   return "";
+  }
+ }
+ private void updateTilt() {
+  tilt.setText(TiltSettings.enabled(this)?"壁纸倾斜：已开启":"壁纸倾斜：已关闭");
+  tiltLevel.setText("倾斜幅度："+new String[]{"弱","标准","强"}[TiltSettings.level(this)]);
+  tiltLevel.setEnabled(TiltSettings.enabled(this));
  }
  private boolean isMonochrome() {
   try {

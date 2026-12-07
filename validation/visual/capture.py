@@ -22,6 +22,7 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 HOME = "com.miui.home"
 MODULE = "dev.hyperglass.lsposed"
+TILT_SETTINGS = "content://dev.hyperglass.lsposed.tilt/settings"
 DISPLAYS = r"Display (\d+) \(HWC display 0\)"
 WORKSPACE_PAGE = r"\[LayoutInfo\].*currentPageIndex=(\d+)"
 SCALES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
@@ -254,6 +255,24 @@ class Emulator:
             raise RuntimeError(f"Cannot find the installed {MODULE} APK")
         apk = package_paths[0].removeprefix("package:")
         return self.shell("sha256sum", apk).split()[0]
+
+    def wallpaper_tilt(self):
+        """Current wallpaper tilt switch, or None when the module has no tilt settings."""
+        output = self.shell("content", "query", "--uri", TILT_SETTINGS)
+        match = re.search(r"enabled=(\d+)", output)
+        return int(match.group(1)) if match else None
+
+    @contextmanager
+    def paused_tilt(self, saved):
+        """Baselines show the wallpaper at rest; restore the user's switch afterwards."""
+        if saved is None:
+            yield
+            return
+        try:
+            self.shell("content", "update", "--uri", TILT_SETTINGS, "--bind", "enabled:i:0")
+            yield
+        finally:
+            self.shell("content", "update", "--uri", TILT_SETTINGS, "--bind", f"enabled:i:{saved}")
 
     @contextmanager
     def slowed_animations(self, scales, saved):
@@ -933,6 +952,7 @@ def main():
             raise RuntimeError("\n".join(f"Runtime missing {line}" for line in missing))
         if "original_animation_scales" not in report:
             report["original_animation_scales"] = emulator.animation_scales()
+            report["original_wallpaper_tilt"] = emulator.wallpaper_tilt()
             write_report(args.output, report)
 
         if args.keep_recordings:
@@ -941,7 +961,9 @@ def main():
             recordings = nullcontext(path)
         else:
             recordings = TemporaryDirectory(dir=args.output)
-        with recordings as work, emulator.slowed_animations(profile["animation_scales"], report["original_animation_scales"]):
+        with (recordings as work,
+              emulator.slowed_animations(profile["animation_scales"], report["original_animation_scales"]),
+              emulator.paused_tilt(report.get("original_wallpaper_tilt"))):
             baseline = None if args.record else args.baseline
             for index, name in enumerate(pending):
                 print(f"SCENE {name}", flush=True)

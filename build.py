@@ -98,7 +98,7 @@ assert 'Signer #1 certificate SHA-256 digest: '+expected in verification.stdout,
 
 with zipfile.ZipFile(output)as archive:
     assert archive.testzip()is None
-    assert archive.read('META-INF/xposed/scope.list')==b'com.miui.home\n'
+    assert archive.read('META-INF/xposed/scope.list')==b'com.miui.home\nsystem\n'
     assert archive.read('META-INF/xposed/native_init.list')==b'libhyperglass.so\n'
     packed=archive.read('lib/arm64-v8a/libhyperglass.so')
     for marker in [b'PIXEL_PROBE',b'FORMAT_PROBE',b'DART_LAYOUT',b'hg-material-diag',b'hg-first.rgba',b'hg-last.rgba']:
