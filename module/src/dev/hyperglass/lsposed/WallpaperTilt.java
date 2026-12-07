@@ -37,18 +37,18 @@ final class WallpaperTilt implements SensorEventListener {
  private static final int PERIOD_US=16_667;
  private final XposedInterface xposed;
  private final Field target,service,tokens,display,isWallpaper,globalLock,context;
- private final Method owner,parentFrame,tokenUpdate,rotation,displayId,windowDisplay;
+ private final Method owner,parentFrame,tokenUpdate,rotation,displayId,windowDisplay,keyguardLocked;
  private Method inTransition;private Field transitions;
  private final Field lastHScale,lastVScale,lastPosition;private final Method updateScale,schedule;
  private final Set<Object> windows=Collections.newSetFromMap(new WeakHashMap<>());
  private Object miuiAnimation;private Method miuiAnimating;private boolean pendingRefresh,wasMoving;private long frozenUntil;
  private volatile Object controller;
- private volatile float outX,outY;
+ private volatile float outX,outY,over=1f; // over: share of the overscan in effect
  private volatile boolean stopped; // an unexpected error turns every hook into a pass-through
  private volatile float lastShortSide=1080f;
  private volatile boolean enabled=true;private volatile float shift=SHIFTS[1];private boolean settingsFailed;
  private Handler handler;private SensorManager sensors;private Sensor sensor;private boolean listening;
- private float[] reference;private long lastNs,idleSince;private float x,y,amount,pushedX,pushedY,pushedAmount;
+ private float[] reference;private long lastNs,idleSince;private float x,y,amount,pushedX,pushedY,pushedAmount,pushedOver=1f;
  private WallpaperTilt(XposedInterface xposed,ClassLoader loader)throws ReflectiveOperationException{
   this.xposed=xposed;
   Class<?> wallpaperController=loader.loadClass("com.android.server.wm.WallpaperController");
@@ -62,6 +62,7 @@ final class WallpaperTilt implements SensorEventListener {
   owner=method(windowState,"getOwningPackage");parentFrame=method(windowState,"getParentFrame");
   tokenUpdate=method(token,"updateWallpaperOffset");rotation=method(displayContent,"getRotation");
   displayId=method(displayContent,"getDisplayId");windowDisplay=method(windowState,"getDisplayId");
+  keyguardLocked=method(displayContent,"isKeyguardLocked");
   lastHScale=field(windowState,"mLastHScale");lastVScale=field(windowState,"mLastVScale");lastPosition=field(windowState,"mLastSurfacePosition");
   updateScale=method(windowState,"updateScaleIfNeeded");schedule=method(windowState,"scheduleAnimation");
   try{
@@ -84,8 +85,9 @@ final class WallpaperTilt implements SensorEventListener {
    int dx=(Integer)chain.getArg(0)+Math.round(outX*peak);
    int dy=(Integer)chain.getArg(1)+Math.round(outY*peak);
    // The overscan stays while the feature is on: only the shift fades in and
-   // out with Home, so returning from an app never zooms the wallpaper.
-   float scale=(Float)chain.getArg(2)*(1f+2f*s*OVERSCAN);
+   // out with Home, so returning from an app never zooms the wallpaper. Only
+   // the lock screen drops it (see evaluate).
+   float scale=(Float)chain.getArg(2)*(1f+2f*s*OVERSCAN*over);
    return chain.proceed(new Object[]{dx,dy,scale});
   });
   hookMiuiScale(loader);
@@ -122,7 +124,7 @@ final class WallpaperTilt implements SensorEventListener {
     Object d=owner.get(chain.getThisObject());
     if(stopped||!enabled||d==null||(Integer)id.invoke(d)!=0)return chain.proceed();
     Object[] args=chain.getArgs().toArray();
-    args[2]=(Float)args[2]*(1f+2f*shift*OVERSCAN);
+    args[2]=(Float)args[2]*(1f+2f*shift*OVERSCAN*over);
     return chain.proceed(args);
    });
    try{
@@ -192,11 +194,19 @@ final class WallpaperTilt implements SensorEventListener {
  }
  // Handler thread: start listening when Home becomes the wallpaper target.
  private void evaluate(){
-  if(stopped||listening||!enabled)return;
+  if(stopped||!enabled)return;
   Object c=controller;if(c==null)return;
   try{
-   boolean home;synchronized(globalLock.get(service.get(c))){home=isHome(c);}
-   if(home){pendingRefresh=true;reference=null;lastNs=0;idleSince=0;listening=sensors.registerListener(this,sensor,PERIOD_US,handler);}
+   boolean home;
+   synchronized(globalLock.get(service.get(c))){
+    home=isHome(c);
+    // The wallpaper app zooms its own window surface in when the screen turns
+    // on, without the overscan; WindowManager then writes the resting zoom. The
+    // lock screen has no tilt, so it goes without the overscan and that write
+    // matches; Home fades the overscan back in with the shift.
+    if(!home&&over!=0f&&(Boolean)keyguardLocked.invoke(display.get(c))){over=0f;pushedOver=0f;reassert(c);}
+   }
+   if(home&&!listening){pendingRefresh=true;reference=null;lastNs=0;idleSince=0;listening=sensors.registerListener(this,sensor,PERIOD_US,handler);}
   }catch(Throwable t){xposed.log(Log.ERROR,TAG,"Wallpaper tilt evaluate failed",t);}
  }
  private boolean isHome(Object c)throws ReflectiveOperationException{
@@ -243,10 +253,11 @@ final class WallpaperTilt implements SensorEventListener {
     boolean on=home&&enabled;
     amount+=((on?1f:0f)-amount)*fade;
     if(!on&&amount<0.002f)amount=0f;
+    if(on&&over<1f)over=over>0.998f?1f:over+(1f-over)*fade;
     outX=x*amount;outY=y*amount;
     float peak=shift*lastShortSide;
-    if(Math.abs(outX-pushedX)*peak>=0.5f||Math.abs(outY-pushedY)*peak>=0.5f||Math.abs(amount-pushedAmount)>=0.002f||(amount==0f&&pushedAmount!=0f)){
-     pushedX=outX;pushedY=outY;pushedAmount=amount;
+    if(Math.abs(outX-pushedX)*peak>=0.5f||Math.abs(outY-pushedY)*peak>=0.5f||Math.abs(amount-pushedAmount)>=0.002f||over!=pushedOver&&(over==1f||Math.abs(over-pushedOver)*shift*lastShortSide>=0.25f)||(amount==0f&&pushedAmount!=0f)){
+     pushedX=outX;pushedY=outY;pushedAmount=amount;pushedOver=over;
      for(Object t:(List<?>)tokens.get(c))tokenUpdate.invoke(t);
     }
     if(on||amount>0f){idleSince=0;return;}
