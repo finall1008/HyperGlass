@@ -36,11 +36,12 @@ def taken(va):
  return branch(va,target)
 patch(0xeb9300,taken(0xeb9300),'Validate complete shortcut geometry without requiring the legacy bitmap eligibility flag')
 patch(0xeb93a4,struct.pack('<I',0x54000000|(((0xeb940c-0xeb93a4)//4)<<5)),'Capture the attached boundary of one-cell shortcuts, including live layered artwork')
-# Theme large icons of every span reach the original irregular-artwork guard
-# (icons without the theme icon mask) instead of the one-cell span check;
+# Theme large icons of every span (1x2, 2x1, 2x2) reach the original
+# irregular-artwork guard (icons without the theme icon mask) instead of the
+# span check's rejection, which both the spanX and the spanY test fall into;
 # masked ones use the attached-boundary capture, so flights keep their glass.
-assert read(0xeb9398,4)==struct.pack('<I',0x54000081)
-patch(0xeb9398,struct.pack('<I',0x54000000|(((0xeb93b8-0xeb9398)//4)<<5)|1),'Large icons: route masked theme large icons through the shortcut SF capture')
+assert read(0xeb93a8,4)==struct.pack('<I',0x9100c2c0)
+patch(0xeb93a8,branch(0xeb93a8,0xeb93b8),'Large icons: route masked theme large icons through the shortcut SF capture')
 boundary=ELFFile(open(H/'boundary.elf','rb'))
 s=boundary.get_section_by_name('.message');patch(s['sh_addr'],s.data(),'Complete keyed icon boundary; preserve allocation PCs and notification wrapping')
 patch(0x15f1510,branch(0x15f1510,0x2006360),'Set the icon capture key through the existing boundary allocator')

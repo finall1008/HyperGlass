@@ -89,7 +89,7 @@ class Catalog:
    # Folder preview and theme large icon glass have their own group; the
    # resolver keeps it only with the icon style whose shortcut glass and
    # processor it reuses and the SF capture that carries it.
-   if va in [0x156014c,0x156055c,0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1b482dc,0x1c89c58,0x1867868,0x1868afc,0x1c36d84,0x1c36dc0,0xeb9398]:group=256
+   if va in [0x156014c,0x156055c,0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1b482dc,0x1c89c58,0x1867868,0x1868afc,0x1c36d84,0x1c36dc0,0xeb93a8]:group=256
    if va==0x11b72c0:group=128
    control=va in [0x1a2518c,0x1c89c3c,0x1588534,0x158853c,0x1588730,0x15888a8,0x19b0f04]
    anchor=self.model.add(va,frames=False if control else None,control=control)
@@ -257,9 +257,9 @@ def snapshot_anchors(model):
  one_cell=((0xffffffe0,0xfffffc1f,0xffffffff,0xfffffc00,0xfffffc1f,
    0xffffffff,0xfffffc00,0xfffffc1f,*([0xffffffff]*5)),
   ((0,0,1,5),(3,0,4,5),(3,5,6,5),(6,0,7,5)))
- # Large icons leave the span check at its first rejection and continue at
+ # Large icons leave the span check at its shared rejection and continue at
  # the one-cell branch's original destination, the irregular-artwork guard.
- for pc in (0xeb93a4,0xeb9398):model.operand_sequence(pc,0xeb9384,*one_cell)
+ for pc in (0xeb93a4,0xeb93a8):model.operand_sequence(pc,0xeb9384,*one_cell)
  model.branch_destination(0xeb93b8,0xeb93a4,0,(0,6))
  model.operand_sequence(0xeb940c,0xeb93e4,
   (0xfffffc00,0xfffffc00,0xff80001f,*([0xffffffff]*11)),
