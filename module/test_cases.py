@@ -31,7 +31,7 @@ ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout')
 ENGINE_MIGRATIONS = {'context-slot-shift': [0xc0, 0xe8]}
 ENGINE_SLOTS = [0xb8, 0xe0]
 # MAML fixture mode -> live target of the replayed prologue call (ELF VA).
-MAML_MIGRATIONS = {'maml-outlined-move': 0x5e6a94}
+MAML_MIGRATIONS = {'maml-outlined-move': 0x5e6a94, 'maml-rebuilt-prologue': 0x5e7230}
 MAML_REPLAY_CALL = 0x33c3ec
 COMPATIBILITY = [
     ('9239', REFS / 'launcher-801029239/MiuiHome.apk', APK_LIB),

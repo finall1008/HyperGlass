@@ -1,5 +1,6 @@
 #include "elf_image.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -117,7 +118,28 @@ bool ElfImage::executable(uint64_t address,size_t size)const{
  return false;
 }
 uint32_t ElfImage::word(uint64_t address)const{uint32_t value=0;const auto*p=at(address,4);if(p)memcpy(&value,p,4);return value;}
-std::vector<Symbol> ElfImage::named(const char*name)const{std::vector<Symbol>out;for(const auto&s:symbols_)if(s.name==name)out.push_back(s);return out;}
+/* Rust v0 names embed a crate hash ("Cs<base62>_" before the crate name)
+ * that changes whenever a crate is rebuilt. The path it qualifies is the
+ * stable identity, so an unmatched v0 name is compared with those hashes
+ * removed. Code patterns still decide which candidate is accepted. */
+static std::string without_crate_hashes(const std::string&name){
+ std::string out;out.reserve(name.size());
+ for(size_t i=0;i<name.size();i++){
+  if(name[i]=='C'&&i+1<name.size()&&name[i+1]=='s'){
+   size_t j=i+2;while(j<name.size()&&isalnum(static_cast<unsigned char>(name[j])))j++;
+   if(j+1<name.size()&&name[j]=='_'&&isdigit(static_cast<unsigned char>(name[j+1]))){out+='C';i=j;continue;}
+  }
+  out+=name[i];
+ }
+ return out;
+}
+std::vector<Symbol> ElfImage::named(const char*name)const{
+ std::vector<Symbol>out;for(const auto&s:symbols_)if(s.name==name)out.push_back(s);
+ if(!out.empty()||strncmp(name,"_R",2))return out;
+ const std::string wanted=without_crate_hashes(name);
+ for(const auto&s:symbols_)if(!s.name.compare(0,2,"_R")&&without_crate_hashes(s.name)==wanted)out.push_back(s);
+ return out;
+}
 uint64_t ElfImage::symbol_end(const Symbol&s)const{
  uint64_t end=s.value+s.size;for(const auto&next:symbols_)if(next.value>s.value){end=std::max(end,next.value);break;}
  return std::min(end,span_);

@@ -400,6 +400,13 @@ def catalogs():
  # parse_original replays parse_dom's prologue, including its call to the
  # compiler-outlined register save. Builds number that helper differently.
  m.call_targets[0x5e7230]=0x5182e8
+ # The hook owns only parse_dom's entry: it replays the exact frame push and
+ # the outlined register save, then continues at the current build's own stack
+ # reservation. Rebuilt libraries outline the following argument moves
+ # differently and size the frame per build, so the anchors cover these three
+ # words and leave the reservation size to the current ELF.
+ for va in (0x5182e4,0x5182e8,0x5182ec):
+  m.model.add(va,frames=False,window=((va-0x5182e4)//4,3-(va-0x5182e4)//4))
  m.add_elf(EX/'widgets/loader.elf',['.xml_helpers','.xml_attrs','.xml_transform','.xml_data'],8)
  rows=json.loads((EX/'widgets/profile.json').read_text())['patches']
  for r in rows:

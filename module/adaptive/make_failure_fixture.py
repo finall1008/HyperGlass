@@ -65,6 +65,22 @@ elif mode=='maml-outlined-move':
  raw[offset(moved):offset(moved)+28]=image.read(helper,28)
  struct.pack_into('<I',raw,offset(call),0x94000000|(((moved-call)>>2)&0x3ffffff))
  raw[offset(helper):offset(helper)+28]=b'\x1f\x20\x03\xd5'*7
+elif mode=='maml-rebuilt-prologue':
+ # A rebuilt library: Rust v0 crate hashes change, and the argument moves
+ # after parse_dom's frame setup are outlined into a helper, which shifts the
+ # remaining setup. The replayed entry (frame push, register save call) stays.
+ entry=0x5182e4;setup=entry+12
+ assert image.read(entry,12)==bytes.fromhex('fd7bbaa9d23b0394ff430fd1')
+ moves=struct.unpack('<6I',image.read(setup,24))
+ assert moves==(0xaa0103f4,0xaa0003f7,0x9100c3e0,0xaa0203e1,0xaa0203f3,0x9102a3f8)
+ helper=0x5e6ae0;assert image.owner(helper)[0]==helper and image.owner(helper)[1]>=16
+ raw[offset(helper):offset(helper)+16]=struct.pack('<4I',moves[0],moves[1],moves[5],0xd65f03c0)
+ call=0x94000000|(((helper-setup)>>2)&0x3ffffff)
+ raw[offset(setup):offset(setup)+24]=struct.pack('<6I',call,moves[2],moves[3],moves[4],0xd503201f,0xd503201f)
+ debug=image.elf.get_section_by_name('.gnu_debugdata');inner=lzma.decompress(debug.data())
+ old,new=b'Csa8pYFhUVu20_',b'Cs6cyGIkCd63u_';assert old in inner and new not in inner
+ compressed=lzma.compress(inner.replace(old,new));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+ outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
 elif mode=='context-slot-shift':
  # An engine build with one more impeller::Context virtual before both
  # slots. The resolver must carry the moved slots to the GPU copy.
