@@ -32,6 +32,133 @@ void Locator::scan(const Anchor&a,uint64_t begin,uint64_t end,std::vector<uint32
   if(!score)exact.push_back(uint32_t(pc));else if(score<=2)elastic.push_back(uint32_t(pc));
  }
 }
+/* Register allocation changes between builds of the same code. A window is
+ * equivalent under a flow-sensitive renaming: non-register bits match under
+ * the anchor masks, reads see the value the other side wrote, writes start a
+ * new value, and ABI registers stay fixed. module/adaptive/rename.py mirrors
+ * this code. */
+namespace {
+struct Field { uint8_t bank,shift; };
+struct Roles { bool known=false;uint8_t reads=0,writes=0;Field read[3]{},write[3]{}; };
+Roles roles(uint32_t w){
+ Roles r;r.known=true;
+ auto R=[&](bool write,uint8_t bank,std::initializer_list<uint8_t>shifts){for(uint8_t s:shifts){if(write)r.write[r.writes++]={bank,s};else r.read[r.reads++]={bank,s};}};
+ if((w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000)return r;
+ if((w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000){R(false,0,{0});return r;}
+ if((w&0xfe1ffc1f)==0xd61f0000||(w&0xfffffc1f)==0xd63f0000){R(false,0,{5});return r;}
+ if((w&0x0a000000)==0x08000000){
+  uint8_t bank=(w&(1u<<26))?1:0;
+  if((w&0x3a000000)==0x28000000){
+   bool load=w&(1u<<22),back=((w>>23)&3)==1||((w>>23)&3)==3;
+   R(false,0,{5});if(back)R(true,0,{5});R(load,bank,{0,10});return r;
+  }
+  if((w&0x3b000000)==0x18000000){R(true,bank,{0});return r;}
+  bool reg=(w&0x3b200c00)==0x38200800;
+  if((w&0x3b000000)==0x39000000||(w&0x3b200000)==0x38000000||reg){
+   unsigned opc=(w>>22)&3;bool load=bank?(opc==1||opc==3):opc!=0;
+   bool back=(w&0x3b200000)==0x38000000&&(((w>>10)&3)==1||((w>>10)&3)==3);
+   R(false,0,{5});if(reg)R(false,0,{16});if(back)R(true,0,{5});R(load,bank,{0});return r;
+  }
+  r.known=false;return r;
+ }
+ if((w&0x1f000000)==0x10000000){R(true,0,{0});return r;}
+ if((w&0x1f000000)==0x11000000||(w&0x1f800000)==0x12000000){R(false,0,{5});R(true,0,{0});return r;}
+ if((w&0x1f800000)==0x12800000){if(((w>>29)&3)==3)R(false,0,{0});R(true,0,{0});return r;}
+ if((w&0x1f800000)==0x13000000){if(((w>>29)&3)==1)R(false,0,{5,0});else R(false,0,{5});R(true,0,{0});return r;}
+ if((w&0x1f800000)==0x13800000){R(false,0,{5,16});R(true,0,{0});return r;}
+ if((w&0x1f000000)==0x0a000000||(w&0x1f000000)==0x0b000000){R(false,0,{5,16});R(true,0,{0});return r;}
+ if((w&0x1fe00000)==0x1a400000){if(w&(1u<<11))R(false,0,{5});else R(false,0,{5,16});return r;}
+ if((w&0x1fe00000)==0x1a000000||(w&0x1fe00000)==0x1a800000||(w&0x1fe00000)==0x1ac00000){R(false,0,{5,16});R(true,0,{0});return r;}
+ if((w&0x5fe00000)==0x5ac00000){R(false,0,{5});R(true,0,{0});return r;}
+ if((w&0x1f000000)==0x1b000000){R(false,0,{5,16,10});R(true,0,{0});return r;}
+ if((w&0x5f200c00)==0x1e200800){R(false,1,{5,16});R(true,1,{0});return r;}
+ if((w&0x5f20fc00)==0x1e202000){R(false,1,{5,16});return r;}
+ if((w&0x5f207c00)==0x1e204000){R(false,1,{5});R(true,1,{0});return r;}
+ if((w&0x5f20fc00)==0x1e200000){unsigned op=(w>>16)&7;bool to_fp=op==2||op==3||op==7;R(false,to_fp?0:1,{5});R(true,to_fp?1:0,{0});return r;}
+ if((w&0x9fe08400)==0x0e000400||(w&0xbf208400)==0x0e200400){R(false,1,{5,16});R(true,1,{0});return r;}
+ if((w&0x5f201c00)==0x1e201000){R(true,1,{0});return r;}
+ r.known=false;return r;
+}
+bool same_roles(const Roles&a,const Roles&b){
+ if(a.known!=b.known||a.reads!=b.reads||a.writes!=b.writes)return false;
+ for(unsigned i=0;i<a.reads;i++)if(a.read[i].bank!=b.read[i].bank||a.read[i].shift!=b.read[i].shift)return false;
+ for(unsigned i=0;i<a.writes;i++)if(a.write[i].bank!=b.write[i].bank||a.write[i].shift!=b.write[i].shift)return false;
+ return true;
+}
+struct Renaming {
+ std::array<int8_t,64>forward,backward;
+ Renaming(){forward.fill(-1);backward.fill(-1);}
+};
+bool rename_step(uint32_t a,uint32_t b,uint32_t mask,uint32_t fixed,Renaming&m){
+ Roles ra=roles(a),rb=roles(b);
+ if(!ra.known||!rb.known)return(a&mask)==(b&mask);
+ if(!same_roles(ra,rb))return false;
+ uint32_t regs=0;
+ for(unsigned i=0;i<ra.reads;i++)regs|=31u<<ra.read[i].shift;
+ for(unsigned i=0;i<ra.writes;i++)regs|=31u<<ra.write[i].shift;
+ if((a&mask&~regs)!=(b&mask&~regs))return false;
+ auto same=[&](const Field&f,bool write){
+  unsigned x=(a>>f.shift)&31,y=(b>>f.shift)&31;
+  if(f.bank==0&&(((fixed>>x)&1)||((fixed>>y)&1)))return x==y;
+  int key=f.bank*32+int(x),value=f.bank*32+int(y);
+  if(write){
+   if(m.forward[key]>=0)m.backward[m.forward[key]]=-1;
+   if(m.backward[value]>=0)m.forward[m.backward[value]]=-1;
+   m.forward[key]=int8_t(value);m.backward[value]=int8_t(key);return true;
+  }
+  if(m.forward[key]>=0)return m.forward[key]==value;
+  if(m.backward[value]>=0)return false;
+  m.forward[key]=int8_t(value);m.backward[value]=int8_t(key);return true;
+ };
+ for(unsigned i=0;i<ra.reads;i++)if(!same(ra.read[i],false))return false;
+ for(unsigned i=0;i<ra.writes;i++)if(!same(ra.write[i],true))return false;
+ return true;
+}
+constexpr unsigned rename_budget=8,rename_margin=3;
+// Indel cost aligning the anchor window (core fixed to data[at]) under a
+// renaming; each cell keeps the cheapest path's renaming. Unmatched target
+// words outside the matched span are free.
+unsigned rename_cost(const Anchor&a,const std::vector<uint32_t>&data,size_t at,uint32_t fixed){
+ // Adapters replay or resume with fixed registers: unless the anchor only
+ // supplies an operand, every tracked value must be in its reference
+ // register when the core instruction matches.
+ auto identity=[](const Renaming&map){for(int i=0;i<64;i++)if(map.forward[size_t(i)]>=0&&map.forward[size_t(i)]!=i)return false;return true;};
+ const size_t n=a.count,m=data.size(),core=a.before;const unsigned none=rename_budget+1;
+ struct Cell { unsigned cost;bool started;Renaming map; };
+ std::vector<Cell>cells((n+1)*(m+1),Cell{none,false,Renaming()});
+ auto cell=[&](size_t i,size_t j)->Cell&{return cells[i*(m+1)+j];};
+ for(size_t j=0;j<=at;j++)cell(0,j).cost=0;
+ for(size_t i=0;i<=n;i++)for(size_t j=0;j<=m;j++){
+  const Cell current=cell(i,j);if(current.cost>rename_budget)continue;
+  if(i<n){
+   if(j<m&&(i==core)==(j==at)&&(i<core)==(j<at)){
+    Renaming map=current.map;
+    if(rename_step(a.values[i],data[j],a.masks[i],fixed,map)&&(a.free_renaming||i!=core||identity(map))&&current.cost<cell(i+1,j+1).cost)cell(i+1,j+1)={current.cost,true,map};
+   }
+   if(i!=core&&(i<core)==(j<=at)&&current.cost+1<cell(i+1,j).cost)cell(i+1,j)={current.cost+1,current.started,current.map};
+  }
+  if(j<m&&!(j==at&&i<=core)){
+   unsigned cost=current.cost+(current.started&&i<n?1:0);
+   if(cost<cell(i,j+1).cost)cell(i,j+1)={cost,current.started,current.map};
+  }
+ }
+ unsigned best=none;for(size_t j=0;j<=m;j++)best=std::min(best,cell(n,j).cost);
+ return best;
+}
+}
+void Locator::scan_renamed(const Anchor&a,uint64_t begin,uint64_t end,std::vector<std::pair<unsigned,uint32_t>>&scored) const{
+ if(end<begin||end-begin>0x400000||!image_.at(begin,size_t(end-begin)))return;
+ const uint32_t fixed=strcmp(program_.image,"libapp.so")?((1u<<18)|(1u<<29)|(1u<<30)|(1u<<31)):
+  ((1u<<15)|(1u<<18)|(1u<<21)|(1u<<22)|(1u<<26)|(1u<<27)|(1u<<28)|(1u<<29)|(1u<<30)|(1u<<31));
+ for(uint64_t pc=begin;pc+4<=end;pc+=4){
+  Renaming probe;if(!rename_step(a.values[a.before],image_.word(pc),a.masks[a.before],fixed,probe))continue;
+  uint64_t lo=std::max<uint64_t>(begin,pc>=uint64_t(a.before+rename_budget)*4?pc-uint64_t(a.before+rename_budget)*4:begin);
+  uint64_t hi=std::min<uint64_t>(end,pc+uint64_t(a.count-a.before+rename_budget)*4);
+  std::vector<uint32_t>data;for(uint64_t q=lo;q<hi;q+=4)data.push_back(image_.word(q));
+  unsigned cost=rename_cost(a,data,size_t((pc-lo)/4),fixed);
+  if(cost<=rename_budget)scored.emplace_back(cost,uint32_t(pc));
+ }
+}
 void Locator::append_helpers(const char*name,std::vector<Symbol>&functions) const{
  std::set<uint64_t>seen;for(const auto&s:functions)seen.insert(s.value);
  std::string owner=name;size_t dot=owner.find_last_of('.');std::string prefix=dot==std::string::npos?owner+".":owner.substr(0,dot+1);
@@ -145,9 +272,20 @@ uint32_t Locator::resolve(size_t index){
   if(owners.empty()||(a.mode==2&&destinations.empty()))for(const auto&segment:image_.segments())if(segment.p_flags&PF_X)check_range(segment.p_vaddr,segment.p_vaddr+segment.p_filesz,true);
  }else{
   uint64_t qualified=0;if(a.qualifier>=0){uint32_t pc=resolve(size_t(a.qualifier));if(!pc)return 0;qualified=branch_target(image_.word(pc),pc);}
-  auto functions=image_.named(a.owner);append_helpers(a.owner,functions);
+  auto functions=image_.named(a.owner);const size_t owner_count=functions.size();append_helpers(a.owner,functions);
   for(const auto&s:functions)if(!qualified||s.value==qualified)scan(a,s.value,image_.symbol_end(s),exact,elastic);
   if(functions.empty())for(const auto&segment:image_.segments())if(segment.p_flags&PF_X)scan(a,segment.p_vaddr,segment.p_vaddr+segment.p_filesz,exact,elastic);
+  // A rebuilt function keeps its data flow while register allocation and
+  // nearby code change. Accept only a unique best renamed window that is
+  // clearly better than any other place in the owner itself; prologues of
+  // sibling helpers look alike, so they are never searched here.
+  if(a.renamed_fallback&&exact.empty()&&elastic.empty()&&owner_count){
+   std::vector<std::pair<unsigned,uint32_t>>scored;
+   for(size_t k=0;k<owner_count;k++)if(!qualified||functions[k].value==qualified)scan_renamed(a,functions[k].value,image_.symbol_end(functions[k]),scored);
+   std::sort(scored.begin(),scored.end());
+   // The runner-up must be clearly worse; otherwise report every close one.
+   for(const auto&item:scored)if(item.first<scored.front().first+rename_margin)elastic.push_back(item.second);
+  }
  }
  auto &choices=exact.empty()?elastic:exact;std::sort(choices.begin(),choices.end());choices.erase(std::unique(choices.begin(),choices.end()),choices.end());candidates_[index]=unsigned(choices.size());
  if(choices.size()==1)resolved_[index]=choices.front();return uint32_t(resolved_[index]);
@@ -1171,6 +1309,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  if(!(ready&4))ready&=~uint32_t(HG_WIDGET_MONOCHROME);
  // Preview glass draws the shortcut glass beneath the styled foreground.
  if(!(ready&HG_ICON_STYLE))ready&=~uint32_t(HG_PREVIEW_GLASS);
+ if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS);
  if((ready&4)&&program.widget_wrap&&!image.named("DensitySemantics.layoutDensity").empty()&&
     !plan_widget_layout_density(image,live,out.patches))out.diagnostic+="Android widget layout-density conversion unresolved; ";
  if((ready&2)&&!strcmp(program.image,"libhyper_os_flutter.so")){
@@ -1215,6 +1354,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  }
  // Preview and large icon glass ride the SF capture pipeline of group 2.
  if(!(ready&2u))ready&=~uint32_t(HG_PREVIEW_GLASS);
+ if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS);
  for(size_t i=0;i<program.unit_count;i++){
   const auto&unit=program.units[i];if(!selected[i]||!(ready&unit.group))continue;
   if(unit.shadow){
@@ -1228,6 +1368,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
   if(mprotect(reinterpret_cast<void*>(begin),end-begin,PROT_READ|PROT_EXEC)){ready&=~uint32_t(unit.group);out.diagnostic+="private adapter execute protection failed; ";}
  }
  if(!(ready&2u))ready&=~uint32_t(HG_PREVIEW_GLASS);
+ if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS);
  bool shadow_used=false;for(size_t i=0;i<program.unit_count;i++)if(selected[i]&&program.units[i].shadow&&(ready&program.units[i].group))shadow_used=true;
  if(allocate&&out.shadow&&!shadow_used){munmap(reinterpret_cast<void*>(out.shadow),out.shadow_size);out.shadow=0;out.shadow_size=0;out.adapter_pages.clear();}
  out.patches.erase(std::remove_if(out.patches.begin(),out.patches.end(),[&](const Patch&p){return !(ready&p.group);}),out.patches.end());out.ready=ready;

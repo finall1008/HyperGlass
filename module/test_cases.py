@@ -15,16 +15,23 @@ APK_LIB = '!/lib/arm64-v8a/libapp.so'
 REFERENCE = REFS / 'launcher-801030308'
 ENGINE = REFS / 'launcher-801027722/libhyper_os_flutter.so'
 MAML = REFS / 'launcher-801027722/librust_maml_sdk.so'
-FULL = 503
+FULL = 1015
 # Fixture mode -> feature groups it must disable on the reference launcher.
 # Preview and large icon glass (256) also follow the icon style (1) and the SF
-# capture group (2).
+# capture group (2); large icon glass (512) follows preview glass.
+P = 256 | 512
 APP_FAILURES = {
-    'core-layout': 2 | 256, 'scene-view-layout': 2 | 256, 'maml-repaint-layout': 2 | 256,
-    'sf-return-layout': 2 | 256, 'material-scene-layout': 2 | 256,
-    'detached-capture-identity': 2 | 256, 'workspace-scroll-layout': 2 | 256,
-    'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2 | 256, 'badge-layout': 32, 'icon-layout': 1 | 256,
-    'preview-layout': 256,
+    'core-layout': 2 | P, 'scene-view-layout': 2 | P, 'maml-repaint-layout': 2 | P,
+    'sf-return-layout': 2 | P, 'material-scene-layout': 2 | P,
+    'detached-capture-identity': 2 | P, 'workspace-scroll-layout': 2 | P,
+    'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2 | P, 'badge-layout': 32, 'icon-layout': 1 | P,
+    'preview-layout': P, 'preview-patch-renamed': P,
+}
+# Fixture mode -> reference anchor VAs that must resolve to their own address
+# after a rebuild-like change that keeps every feature.
+APP_MIGRATIONS = {
+    'preview-renamed': [0x155ff60, 0x155ff9c, 0x155ffa4],
+    'preview-frame-grown': [0x155ff0c],
 }
 ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout')
 # Engine fixture mode -> impeller::Context slots the resolver must decode.
@@ -48,7 +55,7 @@ def required_cases(out):
     """Generate fixtures in `out`; return (name, file, image index, ready, suffix)."""
     app = REFERENCE / 'libapp.so'
     run(sys.executable, H / 'adaptive/make_future_fixture.py', app, out / 'future.so')
-    for mode in APP_FAILURES:
+    for mode in (*APP_FAILURES, *APP_MIGRATIONS):
         run(sys.executable, H / 'adaptive/make_failure_fixture.py', app, mode, out / (mode + '.so'))
     for mode in (*ENGINE_FAILURES, *ENGINE_MIGRATIONS):
         run(sys.executable, H / 'adaptive/make_failure_fixture.py', ENGINE, mode, out / (mode + '.so'))
@@ -57,6 +64,7 @@ def required_cases(out):
     cases = [('reference', app, 0, FULL, ''), ('reference-apk', REFERENCE / 'MiuiHome.apk', 0, FULL, APK_LIB),
              ('engine', ENGINE, 1, 2, ''), ('maml', MAML, 2, 8, ''), ('future', out / 'future.so', 0, FULL, '')]
     cases += [(mode, out / (mode + '.so'), 0, FULL & ~groups, '') for mode, groups in APP_FAILURES.items()]
+    cases += [(mode, out / (mode + '.so'), 0, FULL, '') for mode in APP_MIGRATIONS]
     cases += [(mode, out / (mode + '.so'), 1, 0, '') for mode in ENGINE_FAILURES]
     cases += [(mode, out / (mode + '.so'), 1, 2, '') for mode in ENGINE_MIGRATIONS]
     cases += [(mode, out / (mode + '.so'), 2, 8, '') for mode in MAML_MIGRATIONS]
@@ -66,6 +74,9 @@ def required_cases(out):
 def check_plan(name, plan):
     if name in APP_FAILURES:
         assert all(not (group & APP_FAILURES[name]) for _, _, group in plan['patches']), name
+    if name in APP_MIGRATIONS:
+        resolved = dict(map(tuple, plan['anchors']))
+        assert all(resolved.get(va) == va for va in APP_MIGRATIONS[name]), name
     if name in ENGINE_FAILURES:
         assert plan['patches'] == [], name
     if name == 'engine':

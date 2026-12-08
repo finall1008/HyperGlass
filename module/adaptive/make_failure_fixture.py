@@ -4,6 +4,16 @@ from pathlib import Path
 import lzma,struct,sys
 from inspect_pair import Image
 from model import branch_target,immediate
+import rename
+def rename_range(lo,hi,old,new):
+ # Rename one general register consistently, as another register allocation.
+ for pc in range(lo,hi,4):
+  at=offset(pc);word=struct.unpack_from('<I',raw,at)[0];roles=rename.roles(word);assert roles is not None,hex(pc)
+  fields=[shift for bank,shift in roles[0]+roles[1]if bank==rename.GP]
+  assert all((word>>shift)&31!=new for shift in fields),hex(pc)
+  for shift in fields:
+   if (word>>shift)&31==old:word=(word&~(31<<shift))|(new<<shift)
+  struct.pack_into('<I',raw,at,word)
 image=Image(sys.argv[1]);raw=bytearray(Path(sys.argv[1]).read_bytes());mode=sys.argv[2]
 def offset(va):return next(s['p_offset']+va-s['p_vaddr']for s in image.elf.iter_segments()if s['p_type']=='PT_LOAD'and s['p_vaddr']<=va<s['p_vaddr']+s['p_filesz'])
 if mode=='core-layout':
@@ -51,8 +61,10 @@ elif mode=='icon-layout':
  at=offset(frame);word=struct.unpack_from('<I',raw,at)[0]
  struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x168<<10))
 elif mode=='preview-layout':
- frame=image.names['FolderPreviewIcon._buildIconItem'][0][0]+8
- at=offset(frame);word=struct.unpack_from('<I',raw,at)[0]
+ # Preview and large icon glass fabricate buildDesktopIcon's frame; its size
+ # is adapter ABI.
+ frame=image.names['ShortcutIconWidget.buildDesktopIcon'][0][0]+8
+ at=offset(frame);word=struct.unpack_from('<I',raw,at)[0];assert word&0xffc003ff==0xd10001ef
  struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x78<<10))
 elif mode=='engine-layout':
  at=offset(0xc2fc28);w=struct.unpack_from('<I',raw,at)[0];struct.pack_into('<I',raw,at,(w&~(4095<<10))|(4<<10))
@@ -65,6 +77,21 @@ elif mode=='maml-outlined-move':
  raw[offset(moved):offset(moved)+28]=image.read(helper,28)
  struct.pack_into('<I',raw,offset(call),0x94000000|(((moved-call)>>2)&0x3ffffff))
  raw[offset(helper):offset(helper)+28]=b'\x1f\x20\x03\xd5'*7
+elif mode=='preview-renamed':
+ # _buildIconItem keeps its closure context in another register. The context
+ # layout and every adapter-facing value are unchanged.
+ assert struct.unpack('<I',image.read(0x155ff58,4))[0]==0xaa0003e4
+ rename_range(0x155ff58,0x156000c,4,9)
+elif mode=='preview-patch-renamed':
+ # The preview patch site reloads the receiver into another register. The
+ # adapter replays that load with a fixed register, so this must not match.
+ assert struct.unpack('<I',image.read(0x156014c,4))[0]==0xf85f83a4
+ rename_range(0x156014c,0x156017c,4,9)
+elif mode=='preview-frame-grown':
+ # A larger _buildIconItem frame; adapters resume at its own return PCs and
+ # read only its argument slots.
+ at=offset(0x155ff0c);word=struct.unpack_from('<I',raw,at)[0];assert word==0xd101a1ef
+ struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x78<<10))
 elif mode=='maml-rebuilt-prologue':
  # A rebuilt library: Rust v0 crate hashes change, and the argument moves
  # after parse_dom's frame setup are outlined into a helper, which shifts the

@@ -12,6 +12,8 @@ enum {
  HG_WIDGET_MONOCHROME = HG_WIDGET_ARTWORK | HG_WIDGET_VECTOR | HG_WIDGET_COMPOUND,
  HG_ICON_STYLE = 1,
  HG_PREVIEW_GLASS = 256,
+ // Theme large icon glass and its SF capture route; requires preview glass.
+ HG_LARGE_ICON_GLASS = 512,
 };
 struct hg_patch {
  uintptr_t address;

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import struct,collections,bisect
 from inspect_pair import Image,words
+import rename
 
 NAMED_CALL, OPERAND_SEQUENCE, BRANCH_DESTINATION, RELATIVE_SEQUENCE = range(6,10)
 SCENE_FLOOR, SCENE_CEIL = range(10,12)
@@ -84,6 +85,10 @@ class Anchor:
  delta:int=0
  relations:tuple=()
  follow_helpers:bool=False
+ # Constraint-only anchors read an operand; their registers are not ABI.
+ free_renaming:bool=False
+ # The renamed-window fallback is allowed only for self-identifying anchors.
+ renamed_fallback:bool=False
 
 class Model:
  def __init__(self,path):
@@ -166,6 +171,21 @@ class Model:
    symbols+=added
    if not added:break
   return symbols
+ def renamed(self,target,a,qualifier=None,removed=None):
+  # Close candidates of the renamed-window search in the owner itself; sibling
+  # helper prologues look alike. `removed` replaces one word by a NOP.
+  fixed=rename.DART_FIXED if target.path.name=='libapp.so' else rename.NATIVE_FIXED;scored=[]
+  for symbol in target.names[a.owner]:
+   if qualifier is not None and symbol[0]!=qualifier:continue
+   base,end=target.extent(symbol);data=list(words(target.read(base,end-base)))
+   if removed is not None and base<=removed<end:data[(removed-base)//4]=0xd503201f
+   for i,w in enumerate(data):
+    if not rename.step(a.values[a.before],w,a.masks[a.before],fixed,{},{}):continue
+    lo=max(0,i-a.before-rename.BUDGET);segment=data[lo:i+len(a.values)-a.before+rename.BUDGET]
+    cost=rename.align_cost(a.values,a.masks,a.before,segment,i-lo,fixed,rename.BUDGET,identity=not a.free_renaming)
+    if cost is not None:scored.append((cost,base+i*4))
+  if not scored:return set()
+  best=min(c for c,_ in scored);return {v for c,v in scored if c<best+rename.MARGIN}
  def resolve(self,target,index,cache=None):
   if cache is None:cache={}
   if index in cache:return cache[index]
@@ -269,5 +289,9 @@ class Model:
     right=edit_suffix(tuple(reversed(a.values[a.before+1:])),tuple(reversed(a.masks[a.before+1:])),tuple(reversed(data[i+1:i+1+after])))
     if left+right<=2:candidates.append((left+right,base+i*4))
   exact={v for score,v in candidates if score==0};possible=exact or{v for score,v in candidates}
+  if not possible and a.renamed_fallback:
+   # Rebuilt code keeps its data flow while registers and nearby code change;
+   # mirror the native resolver's renamed-window fallback.
+   possible=self.renamed(target,a,qualifier)
   if len(possible)==1:cache[index]=next(iter(possible))
   return cache[index]

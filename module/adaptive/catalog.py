@@ -86,11 +86,14 @@ class Catalog:
    # separate ABI checks for vector and compound drawables.
    if va in [0x18072a8,0x1807348,0xc5c000,0x119800c,0x1199580,0x1199b64,0x19b08dc,0x19b0f04]:group=16
    if va==0x137a9fc:group=64
-   # Folder preview and theme large icon glass have their own group; the
-   # resolver keeps it only with the icon style whose shortcut glass and
-   # processor it reuses and the SF capture that carries it.
-   if va in [0x156014c,0x156055c,0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1b482dc,0x1c89c58,0x1867868,0x1868afc,0x1c36d84,0x1c36dc0,0xeb93a8]:group=256
+   # Folder preview glass has its own group; the resolver keeps it only with
+   # the icon style whose shortcut glass and processor it reuses and the SF
+   # capture that carries it.
+   if va in [0x156014c,0x156055c,0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1b482dc,0x1c89c58,0x1868afc,0x1c36d84,0x1c36dc0]:group=256
    if va==0x11b72c0:group=128
+   # Theme large icon glass and its SF capture route build on preview glass
+   # but depend on large icon code that launchers add and rewrite separately.
+   if va in [0x1867868,0xeb93a8]:group=512
    control=va in [0x1a2518c,0x1c89c3c,0x1588534,0x158853c,0x1588730,0x15888a8,0x19b0f04]
    anchor=self.model.add(va,frames=False if control else None,control=control)
    unit=Unit(r.get('reason',hex(va)),va,data,group,False,anchor,code_ranges=[(va,va+len(data))]);self.units.append(unit)
@@ -193,13 +196,34 @@ class Catalog:
    required.update(r.target.anchor for r in unit.relocations)
   missing=[(i,hex(a.va),a.owner,a.mode)for i,a in enumerate(self.model.anchors)if i in required and cache[i] is None]
   return cache,missing
+ def classify(self):
+  # Anchors that only supply a decoded operand to a constraint may match
+  # under any register renaming. Patch sites, resume points, relocation and
+  # dependency targets carry register assumptions of the adapters.
+  used=set()
+  for u in self.units:
+   used.update(x for x in (u.anchor,u.guard)if x>=0);used.update(r.target.anchor for r in u.relocations if r.target.anchor>=0)
+  used.update(c.anchor for c in self.config)
+  for a in self.model.anchors:used.update(x for x in (a.dependency,a.qualifier)if x>=0)
+  if self.widget_wrap:used.update(self.widget_wrap[1:4])
+  read={c[1]for c in self.constraints}|{c[2]for c in self.constraints if c[2]>=0}
+  image=self.model.image
+  for i,a in enumerate(self.model.anchors):
+   a.free_renaming=i in read and i not in used
+   if a.free_renaming:
+    # Only the decoded operand varies; frame slots in the window identify it.
+    a.masks=tuple(mask if k==a.before else arm_mask(w,True)for k,(w,mask)in enumerate(zip(a.values,a.masks)))
+   # Allow the renamed fallback only where removing the true site leaves no
+   # confident alternative in the reference owner.
+   a.renamed_fallback=a.mode==0 and not self.model.renamed(image,a,removed=a.va)
  def emit(self,name):
+  self.classify()
   out=[]
   def array(label,values,ctype):out.append('static const '+ctype+' '+label+'[]={'+(','.join(values)if values else'0')+'};')
   for i,a in enumerate(self.model.anchors):
    array(f'{name}_v{i}',[hex(w)for w in a.values],'uint32_t');array(f'{name}_m{i}',[hex(w)for w in a.masks],'uint32_t')
    if a.relations:array(f'{name}_rr{i}',['{'+','.join(map(str,r))+'}'for r in a.relations],'hg::RegisterRelation')
-  array(name+'_anchors',['{'+','.join([json.dumps(a.owner),hex(a.va),str(a.before),str(len(a.values)),str(a.mode),str(a.dependency),str(a.qualifier),json.dumps(a.callee),str(a.delta),f'{name}_v{i}',f'{name}_m{i}',f'{name}_rr{i}'if a.relations else'nullptr',str(len(a.relations)),str(int(a.follow_helpers))])+'}'for i,a in enumerate(self.model.anchors)],'hg::Anchor')
+  array(name+'_anchors',['{'+','.join([json.dumps(a.owner),hex(a.va),str(a.before),str(len(a.values)),str(a.mode),str(a.dependency),str(a.qualifier),json.dumps(a.callee),str(a.delta),f'{name}_v{i}',f'{name}_m{i}',f'{name}_rr{i}'if a.relations else'nullptr',str(len(a.relations)),str(int(a.follow_helpers)),str(int(a.free_renaming)),str(int(a.renamed_fallback))])+'}'for i,a in enumerate(self.model.anchors)],'hg::Anchor')
   for i,u in enumerate(self.units):
    array(f'{name}_b{i}',[hex(b)for b in u.data],'uint8_t')
    if u.relocations:array(f'{name}_r{i}',['{'+','.join([str(r.offset),str(r.kind),'{'+','.join([hex(r.target.source),str(r.target.anchor),str(r.target.kind)])+'}',hex(r.original)])+'}'for r in u.relocations],'hg::Relocation')
@@ -314,7 +338,10 @@ def catalogs():
  # Large icons: _buildLargeIconSized's SizedBox holds the artwork child and
  # the boxed width and height; its ClipRRect keeps the BorderRadius whose four
  # Radius fields share the resolved radius in the Radius x field.
- for pc,value in [(0x1868294,0xb),(0x186825c,0xf),(0x186828c,0x13),(0x186821c,0xf),(0x1868238,0xb),(0x1868200,7),(0x1868204,0xb),(0x1868208,0xf),(0x186820c,0x13),(0x18681e8,7)]:a.constraints.append((256,a.model.add(pc,frames=False),-1,value))
+ for pc,value in [(0x1868294,0xb),(0x186825c,0xf),(0x186828c,0x13),(0x186821c,0xf),(0x1868238,0xb),(0x1868200,7),(0x1868204,0xb),(0x1868208,0xf),(0x186820c,0x13),(0x18681e8,7)]:a.constraints.append((512,a.model.add(pc,frames=False),-1,value))
+ # The large icon glass hook returns from buildDesktopIcon's only call to
+ # _buildLargeIconSized; the argument setup before that call is not ABI.
+ for pc,delta in [(0x1867868,4),(0x186786c,8)]:a.model.named_call(pc,'BigShortcutIconWidget._buildLargeIconSized',delta=delta)
  # The icon processor reads the source Image's width and height from the
  # processAll frame slots filled before toByteData; the receiver slot and the context's
  # image mark large icons.
@@ -331,12 +358,16 @@ def catalogs():
  for name,group in [('ImageFilterGroup.processAll',1),('IconRenderer.renderThemed',1),('OffsetLayer._createSceneForImage',2),('IconCaptureUtil._imageToResult',2),('ShortcutIconWidget._addMessage',2),('ShortcutIconWidget.buildDesktopIcon',256),('FolderPreviewIcon._buildIconItem',256),('_RepaintBoundaryAppBar.build',256),('AppInfoModel.getcomponentNameString',2)]:
   function=a.model.image.names[name][0];pc=function[0]+8
   grows=name=='ImageFilterGroup.processAll'
-  anchor=a.model.add(pc,frames=not grows)
-  if grows:
+  # Adapters fabricate frames only for these functions, so only their frame
+  # size is ABI. The others are entered at their own return PCs or read their
+  # argument slots; their allocation size follows the current build.
+  fabricated=name in ('ShortcutIconWidget.buildDesktopIcon','_RepaintBoundaryAppBar.build','AppInfoModel.getcomponentNameString')
+  anchor=a.model.add(pc,frames=fabricated)
+  if not fabricated:
    recipe=a.model.anchors[anchor]
    # Keep all operand and saved-slot checks except the frame allocation size.
    recipe.masks=tuple(mask if i==recipe.before else arm_mask(word,True)for i,(word,mask)in enumerate(zip(recipe.values,recipe.masks)))
-   a.constraints.append((group,anchor,-1,0x170,'hg::ConstraintKind::Minimum'))
+  if grows:a.constraints.append((group,anchor,-1,0x170,'hg::ConstraintKind::Minimum'))
   a.units.append(Unit('Dart frame ABI: '+name,pc,b'',group,False,anchor))
  a.constraints.append((2,a.model.add(0x1868ef4),a.model.add(0x1868e9c),0x58))
  # Core Dart object offsets used by allocation-free adapters must retain their

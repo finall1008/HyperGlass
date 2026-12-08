@@ -18,6 +18,10 @@ struct Anchor {
  const RegisterRelation *relations=nullptr;
  uint8_t relation_count=0;
  bool follow_helpers=false;
+ // Constraint-only anchor: any register renaming may match (see rename.py).
+ bool free_renaming=false;
+ // Self-identifying anchor: the renamed-window fallback may resolve it.
+ bool renamed_fallback=false;
 };
 struct Target { uint32_t source; int32_t anchor; uint8_t kind; };
 struct Relocation { uint16_t offset; uint8_t kind; Target target; uint32_t original; };
@@ -90,6 +94,7 @@ class Locator {
   const ElfImage &image_;const Program &program_;std::array<uint64_t,2> scene_marks_;
   std::vector<int64_t> resolved_;std::vector<unsigned>candidates_;
   void scan(const Anchor &anchor,uint64_t begin,uint64_t end,std::vector<uint32_t>&exact,std::vector<uint32_t>&elastic);
+  void scan_renamed(const Anchor &anchor,uint64_t begin,uint64_t end,std::vector<std::pair<unsigned,uint32_t>>&scored) const;
   void append_helpers(const char*owner,std::vector<Symbol>&functions) const;
   bool matches_sequence(const Anchor&anchor,uint64_t start) const;
 };
