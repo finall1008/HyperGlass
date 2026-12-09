@@ -7,7 +7,7 @@
 namespace hg {
 struct RegisterRelation { uint8_t left,left_shift,right,right_shift; };
 struct Anchor {
- enum Mode : uint8_t { NamedCall=6, OperandSequence, BranchDestination, RelativeSequence, SceneFloor, SceneCeil };
+ enum Mode : uint8_t { NamedCall=6, OperandSequence, BranchDestination, RelativeSequence, SceneFloor, SceneCeil, SymbolEntry };
  const char *owner;
  uint32_t source;
  uint8_t before,count,mode;
@@ -73,8 +73,9 @@ struct Resolved {
  std::vector<std::pair<uint32_t,uintptr_t>> adapter_pages;
  MamlRepaintLayout maml_repaint;
  IconRetakeLayout icon_retake;
- // Engine vtable byte offsets read from the running ELF's call sites.
- std::array<uint32_t,2> virtual_slots{};
+ // Engine vtable byte offsets read from the running ELF's call sites
+ // (Context allocator/command buffer, BlitPass shader-read/encode).
+ std::array<uint32_t,4> virtual_slots{};
  // Live Dart_CreateIsolateGroup entry when the image defines it.
  uintptr_t isolate_group_entry=0;
  // OverlayTrackerLayer, which gates its children on a shared visibility

@@ -58,6 +58,20 @@ with tempfile.TemporaryDirectory(prefix='hyperglass-xml-') as directory:
     plate, picture, cover = photo.findall('.//Image')
     assert plate.get('visibility') == '0' and picture.get('visibility') == '#img1Vis'
     assert picture.get('alpha') == '(#img1Alpha)*0.6' and cover.get('alpha') == '(255)*0.6' and plate.get('alpha') is None
+    circular = ET.fromstring(transform(
+        b'<Widget version="2" specialShapeWidget="1" cornerCutType="specialShape" disableCutRoundCorner="true">'
+        b'<Layer w="#view_width" h="#view_height">'
+        b'<ViewOutlineProvider type="rect" left="0" top="0" right="#view_width" bottom="#view_height" radius="#view_width/2"/>'
+        b'<Rectangle visibility="#showFallbackBg" fillColor="#FFFFFFFF" w="#view_width" h="#view_height"/>'
+        b'<DateTime format="d" color="#FF000000"/></Layer></Widget>'))
+    assert circular.get('specialShapeWidget') == '1' and circular.get('disableCutRoundCorner') == 'true'
+    assert circular.find('Layer/MaterialToken/BloomStrokeConfig').get('bloomStrokeRadius') == '#view_width/2'
+    assert circular.find('Layer/ViewOutlineProvider').get('radius') == '#view_width/2'
+    assert circular.find('.//Rectangle').get('visibility') == '0'
+    assert circular.find('.//DateTime').get('color') == '#EFFFFFFF'
+    assert transform(
+        b'<Widget version="2" specialShapeWidget="1" disableCutRoundCorner="true">'
+        b'<Image w="#view_width" h="#view_height" src="cutout.png"/></Widget>') is None
     for fake in [b'<!-- <Rectangle w="1000" h="1000"/> -->',
                  b'<![CDATA[<Rectangle w="1000" h="1000"/>]]>']:
         assert transform(b'<Widget>' + fake + b'<Text text="Clock"/></Widget>') is None

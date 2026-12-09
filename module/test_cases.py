@@ -33,13 +33,16 @@ APP_MIGRATIONS = {
     'preview-renamed': [0x155ff60, 0x155ff9c, 0x155ffa4],
     'preview-frame-grown': [0x155ff0c],
 }
-ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout')
-# Engine fixture mode -> impeller::Context slots the resolver must decode.
-ENGINE_MIGRATIONS = {'context-slot-shift': [0xc0, 0xe8]}
-ENGINE_SLOTS = [0xb8, 0xe0]
+ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout', 'engine-hook-signature', 'engine-consensus-conflict')
+# Engine fixture mode -> impeller::Context & BlitPass slots the resolver must decode.
+ENGINE_MIGRATIONS = {
+    'context-slot-shift': [0xc0, 0xe8, 0x20, 0x30],
+    'engine-rebuilt': [0xb8, 0xe0, 0x18, 0x28],
+}
+ENGINE_SLOTS = [0xb8, 0xe0, 0x18, 0x28]
 # MAML fixture mode -> live target of the replayed prologue call (ELF VA).
 MAML_MIGRATIONS = {'maml-outlined-move': 0x5e6a94, 'maml-rebuilt-prologue': 0x5e7230}
-MAML_REPLAY_CALL = 0x33c3ec
+MAML_REPLAY_CALL = 0x33c3f8
 COMPATIBILITY = [
     ('9239', REFS / 'launcher-801029239/MiuiHome.apk', APK_LIB),
     ('9226', REFS / 'launcher-801029226/MiuiHome.apk', APK_LIB),
@@ -85,6 +88,7 @@ def check_plan(name, plan):
         assert plan['overlay_tracker'] == [0x80, 1, 8, 1], name
     if name in ENGINE_MIGRATIONS:
         assert plan['virtual_slots'] == ENGINE_MIGRATIONS[name], name
+        assert plan['overlay_tracker'] == [0x80, 1, 8, 1], name
     if name == 'maml':
         assert maml_replay_target(plan) == 0x5e7230, name
     if name in MAML_MIGRATIONS:

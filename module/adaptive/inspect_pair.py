@@ -5,16 +5,62 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'tools'))
 from sym_lookup import get_syms
 from elftools.elf.elffile import ELFFile
+def cpp_qualified_name(name):
+ if not name.startswith('_Z'):return ''
+ i=2;parts=[]
+ if i<len(name)and name[i]=='N':
+  i+=1
+  while i<len(name)and name[i]in'rVK':i+=1
+  while i<len(name)and name[i]!='E':
+   if not name[i].isdigit():return ''
+   j=i
+   while j<len(name)and name[j].isdigit():j+=1
+   n=int(name[i:j])
+   if not n or j+n>len(name):return ''
+   parts.append(name[j:j+n]);i=j+n
+  if i>=len(name)or name[i]!='E'or i+1>=len(name)or not parts:return ''
+  return '::'.join(parts)
+ if i>=len(name)or not name[i].isdigit():return ''
+ j=i
+ while j<len(name)and name[j].isdigit():j+=1
+ n=int(name[i:j])
+ if not n or j+n>=len(name):return ''
+ return name[j:j+n]
+
+def without_crate_hashes(name):
+ out=[];i=0
+ while i<len(name):
+  if name[i]=='C'and i+1<len(name)and name[i+1]=='s':
+   j=i+2
+   while j<len(name)and name[j].isalnum():j+=1
+   if j+1<len(name)and name[j]=='_'and name[j+1].isdigit():out.append('C');i=j+1;continue
+  out.append(name[i]);i+=1
+ return ''.join(out)
+
 class Image:
  def __init__(self,path):
   self.path=Path(path);self.elf=ELFFile(self.path.open('rb'));self.symbols=get_syms(path);self.starts=[s[0]for s in self.symbols];self.names=collections.defaultdict(list)
-  for s in self.symbols:self.names[s[2]].append(s)
+  self.rust_names=collections.defaultdict(list);self.cpp_names=collections.defaultdict(list)
+  for s in self.symbols:
+   self.names[s[2]].append(s)
+   if s[2].startswith('_R'):self.rust_names[without_crate_hashes(s[2])].append(s)
+   elif s[2].startswith('_Z'):
+    q=cpp_qualified_name(s[2])
+    if q:self.cpp_names[q].append(s)
   self.imports={}
   rel=self.elf.get_section_by_name('.rela.plt');plt=self.elf.get_section_by_name('.plt')
   if rel is not None and plt is not None:
    dyn=self.elf.get_section(rel['sh_link'])
    for i,record in enumerate(rel.iter_relocations()):self.imports[plt['sh_addr']+32+i*16]=dyn.get_symbol(record['r_info_sym']).name
   self.loads=[(s['p_vaddr'],s.data())for s in self.elf.iter_segments()if s['p_type']=='PT_LOAD']
+ def named(self,name,allow_cpp_path=False):
+  out=list(self.names.get(name,()))
+  if out:return out
+  if name.startswith('_R'):return list(self.rust_names.get(without_crate_hashes(name),()))
+  if allow_cpp_path and name.startswith('_Z'):
+   q=cpp_qualified_name(name)
+   if q:return list(self.cpp_names.get(q,()))
+  return []
  def read(self,va,size):
   for base,data in self.loads:
    if base<=va and va+size<=base+len(data):return data[va-base:va-base+size]

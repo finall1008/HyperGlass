@@ -10,7 +10,7 @@ class ElfImage {
  public:
   bool load(const char *path,std::string &error);
   const uint8_t *at(uint64_t address,size_t size) const;
-  std::vector<Symbol> named(const char *name) const;
+  std::vector<Symbol> named(const char *name,bool allow_cpp_path=false) const;
   uint64_t symbol_end(const Symbol &symbol) const;
   const std::vector<Symbol> &symbols()const{return symbols_;}
   const std::vector<Elf64_Phdr> &segments()const{return segments_;}
@@ -26,7 +26,7 @@ class ElfImage {
   uint64_t span_=0;
 };
 bool image_layout(const char *path,std::vector<Elf64_Phdr>&segments,uint64_t &archive_offset,std::string &error);
-uint32_t instruction_mask(uint32_t instruction,bool frames);
+uint32_t instruction_mask(uint32_t instruction,bool frames,bool fp_is_frame=true);
 uint64_t branch_target(uint32_t instruction,uint64_t pc);
 int64_t instruction_immediate(uint32_t instruction,bool *valid=nullptr);
 }

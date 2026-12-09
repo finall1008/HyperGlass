@@ -110,6 +110,11 @@ static H char *str(char *d, const char *s) {
     *d++ = *s++;
   return d;
 }
+static const char s_vw[] D = "view_width";
+static const char s_vh[] D = "view_height";
+static const char s_rect[] D = "Rectangle";
+static const char s_vis[] D = "visibility";
+static const char s_expr[] D = "expression";
 static A double expression(S s, S doc, unsigned depth);
 static A double atom(S *s, S doc, unsigned depth) {
   while (s->p < s->e && space(*s->p))
@@ -136,7 +141,7 @@ static A double atom(S *s, S doc, unsigned depth) {
             (*s->p >= '0' && *s->p <= '9') || *s->p == '_'))
       s->p++;
     S n = {b, s->p};
-    if (same(n, "view_width") || same(n, "view_height"))
+    if (same(n, s_vw) || same(n, s_vh))
       return 1000;
     for (const char *p = doc.p; p < doc.e;) {
       if (*p++ != '<')
@@ -151,7 +156,7 @@ static A double atom(S *s, S doc, unsigned depth) {
             y++;
           }
           if (x == a.e)
-            return expression(attr(t, e, "expression"), doc, depth + 1);
+            return expression(attr(t, e, s_expr), doc, depth + 1);
         }
       }
       p = e;
@@ -219,18 +224,33 @@ static H int full(const char *p, const char *e, S doc) {
   return expression(w, doc, 0) >= 950 && expression(h, doc, 0) >= 950;
 }
 static H int visual(S n) {
-  return same(n, "Group") || same(n, "Rectangle") || same(n, "Image") ||
+  return same(n, "Group") || same(n, s_rect) || same(n, "Image") ||
          same(n, "Text") || same(n, "DateTime") || same(n, "Button") ||
          same(n, "Layer");
 }
-static const char material[] D =
+static const char s_color[] D = " color=\"#EFFFFFFF\"";
+static const char s_fill[] D = " fillColor=\"#12FFFFFF\"";
+static const char s_vis0[] D = " visibility=\"0\"";
+static const char s_vop[] D = "ViewOutlineProvider";
+static const char s_mat[] D = "MaterialToken";
+static const char s_ssw[] D = "specialShapeWidget";
+static const char s_dcr[] D = "disableCutRoundCorner";
+static const char s_sbb[] D = "supportBackgroundBlur";
+static const char s_cdm[] D = "customizedDarkModeWallpaper";
+static const char s_stk[] D = "stackWidget";
+static const char s_cmd[] D = "/proc/self/cmdline";
+static const char s_home[] D = "com.miui.home";
+static const char material_a[] D =
     "<MaterialToken tokenName=\"Glass_Stroke_Regular\" "
     "version=\"30\"><GlassConfig token=\"Glass_Bionic_Medium_Normal\" "
     "disableGlass=\"0\" rustPassWindow=\"true\"/><BloomStrokeConfig "
     "disableBloomStroke=\"0\" bloomStrokeWidth=\"#view_width\" "
-    "bloomStrokeHeight=\"#view_height\" "
-    "bloomStrokeRadius=\"ifelse(#widget_radius,#widget_radius/"
-    "#__scale_factor,60)\" uGeoPxPosX=\"0\" uGeoPxPosY=\"0\" "
+    "bloomStrokeHeight=\"#view_height\" bloomStrokeRadius=\"";
+static const char default_radius[] D =
+    "ifelse(#widget_radius,#widget_radius/#__scale_factor,60)";
+static const char oval_radius[] D = "#view_width/2";
+static const char material_b[] D =
+    "\" uGeoPxPosX=\"0\" uGeoPxPosY=\"0\" "
     "uShapeEdgePow=\"3\" uColorPow=\"1.2\" uColorAdd=\"0\" uAlpha=\"1\" "
     "uShapeEdgePx=\"24\" uDarker=\"0\" uDarkerRangeX=\"0.4\" "
     "uDarkerRangeY=\"0.5\" uScaleX=\"1\" uScaleY=\"1\" uRotationTrigX=\"1\" "
@@ -239,23 +259,54 @@ static const char material[] D =
     "uDirectionalLightIntensity=\"1.8\" "
     "uDirectionalLightOppositeIntensity=\"1.2\" "
     "uDirectionalLightAngleRange=\"0.7\" uDirectionalLightMinLight=\"-0.5\" "
-    "uDirectionalLightLightWidth=\"8\"/></MaterialToken><ViewOutlineProvider "
-    "type=\"rect\" left=\"0\" top=\"0\" right=\"#view_width\" "
-    "bottom=\"#view_height\" "
-    "radius=\"ifelse(#widget_radius,#widget_radius/#__scale_factor,60)\"/>";
+    "uDirectionalLightLightWidth=\"8\"/></MaterialToken>";
+static const char default_outline_pre[] D =
+    "<ViewOutlineProvider type=\"rect\" left=\"0\" top=\"0\" "
+    "right=\"#view_width\" bottom=\"#view_height\" radius=\"";
+static const char root_pre[] D =
+    " version=\"2\" supportBackgroundBlur=\"true\" stackWidget=\"0\" ";
+static const char root_rect[] D =
+    "disableCutRoundCorner=\"false\" specialShapeWidget=\"0\"";
+static const char root_special[] D =
+    "disableCutRoundCorner=\"true\" specialShapeWidget=\"1\"";
 static const char layer[] D = "<Layer frameRate=\"-1\" w=\"#view_width\" "
                               "h=\"#view_height\" layerType=\"bottom\">";
+static A int attr_is(const char *p, const char *e, const char *k,
+                     const char *v) {
+  return same(attr(p, e, k), v);
+}
+static A char *emit_card(char *d, S outline, S radius, int special) {
+  d = str(d, layer);
+  d = str(d, material_a);
+  if (special)
+    d = radius.p < radius.e ? copy(d, radius.p, radius.e)
+                            : str(d, oval_radius);
+  else
+    d = str(d, default_radius);
+  d = str(d, material_b);
+  if (special) {
+    int closed = outline.e - outline.p >= 2 && outline.e[-2] == '/';
+    d = copy(d, outline.p, outline.e - !closed);
+    if (!closed)
+      d = str(d, "/>");
+  } else {
+    d = str(d, default_outline_pre);
+    d = str(d, default_radius);
+    d = str(d, "\"/>");
+  }
+  return d;
+}
 /* Package artwork that fills the card is its background plate. Images with a
  * source type load provider content (photos, covers); they stay visible and
  * translucent over the glass, keeping their own alpha animation. */
-static T int external(const char *p, const char *e) {
+static A int external(const char *p, const char *e) {
   S t = attr(p, e, "srcType");
   return t.p != t.e;
 }
 static H char *tag(char *d, const char *p, const char *e, S doc, int root) {
   S n = name(p, e);
   int text = same(n, "Text") || same(n, "DateTime"),
-      rect = same(n, "Rectangle"), picture = same(n, "Image"),
+      rect = same(n, s_rect), picture = same(n, "Image"),
       photo = picture && external(p, e),
       image = (picture && !photo &&
                (full(p, e, doc) ||
@@ -287,29 +338,27 @@ static H char *tag(char *d, const char *p, const char *e, S doc, int root) {
       p++;
     int omit =
         (text && same(a, "color")) || (rect && same(a, "fillColor")) ||
-        (image && same(a, "visibility")) || (photo && same(a, "alpha")) ||
-        (root && (same(a, "version") || same(a, "supportBackgroundBlur") ||
-                  same(a, "disableCutRoundCorner") ||
-                  same(a, "customizedDarkModeWallpaper") ||
-                  same(a, "specialShapeWidget") || same(a, "stackWidget")));
+        (image && same(a, s_vis)) || (photo && same(a, "alpha")) ||
+        (root && (same(a, "version") || same(a, s_sbb) || same(a, s_dcr) ||
+                  same(a, s_cdm) || same(a, s_ssw) || same(a, s_stk)));
     if (!omit)
       d = copy(d, b, p);
   }
   if (text)
-    d = str(d, " color=\"#EFFFFFFF\"");
+    d = str(d, s_color);
   if (rect)
-    d = str(d, " fillColor=\"#12FFFFFF\"");
+    d = str(d, s_fill);
   if (image)
-    d = str(d, " visibility=\"0\"");
+    d = str(d, s_vis0);
   if (photo) {
     d = str(d, " alpha=\"(");
     d = alpha.p == alpha.e ? str(d, "255") : copy(d, alpha.p, alpha.e);
     d = str(d, ")*0.6\"");
   }
-  if (root)
-    d = str(d, " version=\"2\" supportBackgroundBlur=\"true\" "
-               "disableCutRoundCorner=\"false\" specialShapeWidget=\"0\" "
-               "stackWidget=\"0\"");
+  if (root) {
+    d = str(d, root_pre);
+    d = str(d, root == 2 ? root_special : root_rect);
+  }
   if (e - p >= 2 && e[-2] == '/')
     *d++ = '/';
   *d++ = '>';
@@ -322,7 +371,8 @@ T char *style_xml(const char *src, size_t len, size_t *out) {
   if (len > 2000000)
     return 0;
   S doc = {src, src + len};
-  int card = 0, existing = 0;
+  int card = 0, existing = 0, special_shape = 0;
+  S outline = {0, 0}, outline_radius = {0, 0};
   for (const char *p = src; p < doc.e;) {
     if (*p != '<') {
       p++;
@@ -330,14 +380,21 @@ T char *style_xml(const char *src, size_t len, size_t *out) {
     }
     const char *e = end_tag(p, doc.e);
     S n = name(p, e);
-    if ((same(n, "Rectangle") || same(n, "Image")) && p[1] != '/' &&
-        full(p, e, doc) && !same(attr(p, e, "visibility"), "0"))
+    if ((same(n, s_rect) || same(n, "Image")) && p[1] != '/' &&
+        full(p, e, doc) && !attr_is(p, e, s_vis, "0"))
       card = 1;
-    if (same(n, "Widget") && p[1] != '/')
+    if (same(n, "Widget") && p[1] != '/') {
       existing = 1;
+      if (attr_is(p, e, s_ssw, "1") || attr_is(p, e, s_dcr, "true"))
+        special_shape = 1;
+    }
+    if (same(n, s_vop) && p[1] != '/' && !outline.p) {
+      outline = (S){p, e};
+      outline_radius = attr(p, e, "radius");
+    }
     p = e;
   }
-  if (!card || !existing)
+  if (!card || !existing || (special_shape && !outline.p))
     return 0;
   char *mem = malloc(12 * len + 8192);
   if (!mem)
@@ -361,13 +418,6 @@ T char *style_xml(const char *src, size_t len, size_t *out) {
     int close = p[1] == '/', self = e - p >= 2 && e[-2] == '/',
         special = p[1] == '!' || p[1] == '?';
     if (special) {
-      if (p[1] == '!' && p + 3 < doc.e && p[2] == '-' && p[3] == '-') {
-        e = p + 4;
-        while (e + 2 < doc.e && !(e[0] == '-' && e[1] == '-' && e[2] == '>'))
-          e++;
-        if (e + 2 < doc.e)
-          e += 3;
-      }
       if (!skip) {
         if (vdepth)
           f = copy(f, p, e);
@@ -387,8 +437,7 @@ T char *style_xml(const char *src, size_t len, size_t *out) {
         continue;
       }
       if (depth == 0 && same(n, "Widget")) {
-        d = str(d, layer);
-        d = str(d, material);
+        d = emit_card(d, outline, outline_radius, special_shape);
         d = copy(d, fg, f);
         d = str(d, "</Layer>");
       }
@@ -413,8 +462,7 @@ T char *style_xml(const char *src, size_t len, size_t *out) {
     }
     if (depth == 1 && visual(n))
       vdepth = depth + 1;
-    if (vdepth &&
-        (same(n, "MaterialToken") || same(n, "ViewOutlineProvider"))) {
+    if (vdepth && (same(n, s_mat) || same(n, s_vop))) {
       if (!self) {
         skip = depth;
         depth++;
@@ -429,7 +477,8 @@ T char *style_xml(const char *src, size_t len, size_t *out) {
       } else
         f = tag(f, p, e, doc, 0);
     } else
-      d = tag(d, p, e, doc, depth == 0 && same(n, "Widget"));
+      d = tag(d, p, e, doc,
+              depth == 0 && same(n, "Widget") ? (special_shape ? 2 : 1) : 0);
     if (!self)
       depth++;
     else if (vdepth == depth + 1)
@@ -439,7 +488,7 @@ T char *style_xml(const char *src, size_t len, size_t *out) {
   *out = (size_t)(d - mem);
   return mem;
 }
-static T long system_call(long nr, long a, long b, long c) {
+static A long system_call(long nr, long a, long b, long c) {
 #ifdef HOST_TEST
   (void)nr;
   (void)a;
@@ -459,7 +508,7 @@ static T long system_call(long nr, long a, long b, long c) {
 }
 static H int is_launcher(void) {
   char cmd[32];
-  long fd = system_call(56, -100, (long)"/proc/self/cmdline", 0);
+  long fd = system_call(56, -100, (long)s_cmd, 0);
   if (fd < 0)
     return 0;
   long n = system_call(63, fd, (long)cmd, sizeof(cmd));
@@ -469,7 +518,7 @@ static H int is_launcher(void) {
   const char *e = cmd;
   while (e < cmd + n && *e)
     e++;
-  return same((S){cmd, e}, "com.miui.home");
+  return same((S){cmd, e}, s_home);
 }
 T void parse_hook(void *out, const char *src, size_t n) {
   size_t size = n;

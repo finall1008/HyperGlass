@@ -109,12 +109,116 @@ elif mode=='maml-rebuilt-prologue':
  compressed=lzma.compress(inner.replace(old,new));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
  outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
 elif mode=='context-slot-shift':
- # An engine build with one more impeller::Context virtual before both
- # slots. The resolver must carry the moved slots to the GPU copy.
- for pc in (0xc53f20,0x6d4d18):
+ # An engine build with inserted virtual methods in impeller::Context and
+ # impeller::BlitPass. The resolver must carry all four moved slots to the GPU copy.
+ for pc in (0xc53f20,0x6d4d18,0xc68a6c,0xc68a7c):
   at=offset(pc);word=struct.unpack_from('<I',raw,at)[0]
-  assert word&0xffc003ff==0xf9400109
+  assert (word&0xffc00000)==0xf9400000,hex(pc)
   struct.pack_into('<I',raw,at,word+(1<<10))
+elif mode=='engine-rebuilt':
+ # Simulate a rebuilt C++ engine: x29 reallocated (no FP), stack frame slots
+ # shifted, repeated shared_ptr release renamed across ldar, hooked prologue
+ # frame changed, DisplayListToTexture/QueryGlassCache C++ parameters appended,
+ # FrameInfo upload size moved earlier, and OverlayTrackerLayer registers renamed.
+ def shift_sp_loads(lo,hi,delta_bytes):
+  for pc in range(lo,hi,4):
+   at=offset(pc);w=struct.unpack_from('<I',raw,at)[0]
+   rn=(w>>5)&31
+   if rn!=31:continue
+   if (w&0x3b000000)==0x39000000:
+    scale=4 if ((w&(1<<26)) and (w&(1<<23))) else (w>>30)
+    if delta_bytes%(1<<scale)==0:
+     imm=((w>>10)&4095)+(delta_bytes>>scale)
+     struct.pack_into('<I',raw,at,(w&~(4095<<10))|(imm<<10))
+   elif (w&0x3a000000)==0x28000000:
+    v=(w>>26)&1;opc=(w>>30)&3;scale=(2+opc)if v else(2+(opc>>1))
+    if delta_bytes%(1<<scale)==0:
+     imm=(((w>>15)&127)+(delta_bytes>>scale))&127
+     struct.pack_into('<I',raw,at,(w&~(127<<15))|(imm<<15))
+ shift_sp_loads(0xc39d24,0xc39d78,16)
+ shift_sp_loads(0xc53ef8,0xc53f4c,16)
+ rename_range(0xc39d4c,0xc39d78,29,27)
+ rename_range(0xc39dbc,0xc39de4,29,28)
+ rename_range(0xc39734,0xc39750,23,24)
+ # Change AcquireGlassBlurTextures prologue frame size (SymbolEntry stays valid).
+ acq=image.names['_ZN8impeller6Canvas24AcquireGlassBlurTexturesEPKN7flutter18DlGlassImageFilterERKNS_5TRectIfEENSt3_fl8optionalImEEfRNS_18MiGlassCacheResultEb'][0][0]
+ for pc in range(acq,acq+40,4):
+  w=struct.unpack_from('<I',raw,offset(pc))[0]
+  if (w&0xff8003ff)==0xd10003ff:
+   struct.pack_into('<I',raw,offset(pc),w+(1<<10));break
+ # Swap the two instructions before HostBuffer::Emplace in MiGlassContents::Render
+ # so mov w3, #0xc0 is no longer at fixed pc-24.
+ a0,a1=offset(0xd5dc9c),offset(0xd5dca0)
+ w0,w1=struct.unpack_from('<2I',raw,a0);assert w1==0x52801803
+ struct.pack_into('<2I',raw,a0,w1,w0)
+ # Rename x8->x9 in OverlayTrackerLayer::Paint.
+ paint=image.names['_ZNK7flutter19OverlayTrackerLayer5PaintERNS_12PaintContextE'][0][0]
+ rename_range(paint,paint+28,8,9)
+ # Append C++ parameters to non-hooked DisplayListToTexture & QueryGlassCache.
+ debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
+ old1=b'_ZN8impeller20DisplayListToTextureERK5sk_spIN7flutter11DisplayListEENS_5TSizeIlEERNS_11AiksContextEbbbNSt3_fl17basic_string_viewIcNSA_11char_traitsIcEEEENS_12RenderTarget10ColorGamutERKNS_6MatrixES7_\0'
+ new1=b'_ZN8impeller20DisplayListToTextureERK5sk_spIN7flutter11DisplayListEENS_5TSizeIlEERNS_11AiksContextEbbbNSt3_fl17basic_string_viewIcNSA_11char_traitsIcEEEENS_12RenderTarget10ColorGamutERKNS_6MatrixES7_Pl\0'
+ old2=b'_ZN8impeller19MiGlassFilterHelper15QueryGlassCacheEPKN7flutter18DlGlassImageFilterERKNS_14ContentContextERKNS_5TRectIfEENSt3_fl8optionalImEERKNS_19MiGlassBlurCacheKeyERKNS_6MatrixEb\0'
+ new2=b'_ZN8impeller19MiGlassFilterHelper15QueryGlassCacheEPKN7flutter18DlGlassImageFilterERKNS_14ContentContextERKNS_5TRectIfEENSt3_fl8optionalImEERKNS_19MiGlassBlurCacheKeyERKNS_6MatrixEbf\0'
+ assert old1 in inner and old2 in inner
+ # Append new names to .strtab and update symbol st_name entries cleanly.
+ shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
+ for i in range(shnum):
+  at=shoff+i*64;s=struct.unpack_from('<IIQQQQIIQQ',inner,at)
+  if s[1]!=2:continue
+  str_sh=struct.unpack_from('<IIQQQQIIQQ',inner,shoff+s[6]*64)
+  strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
+  symtab=bytearray(inner[s[4]:s[4]+s[5]])
+  replaced=0
+  for n in range(0,len(symtab),24):
+   st_name=struct.unpack_from('<I',symtab,n)[0]
+   end=strtab.index(0,st_name);name=bytes(strtab[st_name:end+1])
+   if name==old1:
+    struct.pack_into('<I',symtab,n,len(strtab));strtab.extend(new1);replaced+=1
+   elif name==old2:
+    struct.pack_into('<I',symtab,n,len(strtab));strtab.extend(new2);replaced+=1
+  assert replaced==2
+  sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
+  str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)
+  struct.pack_into('<QQ',inner,at+24,sym_off,len(symtab))
+  struct.pack_into('<QQ',inner,shoff+s[6]*64+24,str_off,len(strtab))
+  break
+ compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+ outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
+elif mode=='engine-hook-signature':
+ # A hooked C++ entry point changed its parameter list: SymbolEntry must not
+ # fall back to path-only matching because calling/hooking it would mismatch ABI.
+ debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
+ old=b'_ZN8impeller6Canvas17DrawHyperMaterialEPKN7flutter13DlImageFilterERKNS_5TRectIfEERKNSt3_fl8optionalIS6_EENSA_IlEENSA_ImEEf\0'
+ new=b'_ZN8impeller6Canvas17DrawHyperMaterialEPKN7flutter13DlImageFilterERKNS_5TRectIfEERKNSt3_fl8optionalIS6_EENSA_IlEENSA_ImEEfi\0'
+ assert old in inner
+ shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
+ for i in range(shnum):
+  at=shoff+i*64;s=struct.unpack_from('<IIQQQQIIQQ',inner,at)
+  if s[1]!=2:continue
+  str_sh=struct.unpack_from('<IIQQQQIIQQ',inner,shoff+s[6]*64)
+  strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
+  symtab=bytearray(inner[s[4]:s[4]+s[5]])
+  for n in range(0,len(symtab),24):
+   st_name=struct.unpack_from('<I',symtab,n)[0]
+   end=strtab.index(0,st_name)
+   if bytes(strtab[st_name:end+1])==old:
+    struct.pack_into('<I',symtab,n,len(strtab));strtab.extend(new);break
+  sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
+  str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)
+  struct.pack_into('<QQ',inner,at+24,sym_off,len(symtab))
+  struct.pack_into('<QQ',inner,shoff+s[6]*64+24,str_off,len(strtab))
+  break
+ compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+ outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
+elif mode=='engine-consensus-conflict':
+ # Two inlined shared_ptr releases match under renaming, but disagree on the
+ # vtable slot immediate: consensus must reject the ambiguity and disable group 2.
+ rename_range(0xc39734,0xc39750,23,24)
+ rename_range(0xc397a4,0xc397c0,23,24)
+ at=offset(0xc397b0);w=struct.unpack_from('<I',raw,at)[0]
+ assert (w&0xffc003ff)==0xf9400108 and immediate(w)==0x10
+ struct.pack_into('<I',raw,at,w+(1<<10))
 elif mode=='frame-info-layout':
  at=offset(0xd5dca0);word=struct.unpack_from('<I',raw,at)[0]
  assert immediate(word)==192

@@ -133,11 +133,48 @@ static std::string without_crate_hashes(const std::string&name){
  }
  return out;
 }
-std::vector<Symbol> ElfImage::named(const char*name)const{
+/* Itanium C++ nested/top-level function path without parameter types.
+ * Skips templates, lambdas and substitutions so only plain qualified names
+ * match across parameter-list additions. */
+static std::string cpp_qualified_name(const char*name){
+ if(!name||name[0]!='_'||name[1]!='Z')return {};
+ size_t i=2;
+ std::string out;
+ if(name[i]=='N'){
+  i++;
+  while(name[i]=='r'||name[i]=='V'||name[i]=='K')i++;
+  while(name[i]&&name[i]!='E'){
+   if(!isdigit(static_cast<unsigned char>(name[i])))return {};
+   size_t len=0;
+   while(isdigit(static_cast<unsigned char>(name[i]))){len=len*10+size_t(name[i]-'0');if(len>1024)return {};i++;}
+   if(!len)return {};
+   for(size_t k=0;k<len;k++)if(!name[i+k])return {};
+   if(!out.empty())out+="::";
+   out.append(name+i,len);i+=len;
+  }
+  if(name[i]!='E'||!name[i+1]||out.empty())return {};
+  return out;
+ }
+ if(!isdigit(static_cast<unsigned char>(name[i])))return {};
+ size_t len=0;
+ while(isdigit(static_cast<unsigned char>(name[i]))){len=len*10+size_t(name[i]-'0');if(len>1024)return {};i++;}
+ if(!len)return {};
+ for(size_t k=0;k<len;k++)if(!name[i+k])return {};
+ if(!name[i+len])return {};
+ return std::string(name+i,len);
+}
+std::vector<Symbol> ElfImage::named(const char*name,bool allow_cpp_path)const{
  std::vector<Symbol>out;for(const auto&s:symbols_)if(s.name==name)out.push_back(s);
- if(!out.empty()||strncmp(name,"_R",2))return out;
- const std::string wanted=without_crate_hashes(name);
- for(const auto&s:symbols_)if(!s.name.compare(0,2,"_R")&&without_crate_hashes(s.name)==wanted)out.push_back(s);
+ if(!out.empty())return out;
+ if(!strncmp(name,"_R",2)){
+  const std::string wanted=without_crate_hashes(name);
+  for(const auto&s:symbols_)if(!s.name.compare(0,2,"_R")&&without_crate_hashes(s.name)==wanted)out.push_back(s);
+  return out;
+ }
+ if(allow_cpp_path&&!strncmp(name,"_Z",2)){
+  const std::string wanted=cpp_qualified_name(name);
+  if(!wanted.empty())for(const auto&s:symbols_)if(!s.name.compare(0,2,"_Z")&&cpp_qualified_name(s.name.c_str())==wanted)out.push_back(s);
+ }
  return out;
 }
 uint64_t ElfImage::symbol_end(const Symbol&s)const{
@@ -174,18 +211,19 @@ uint64_t ElfImage::import_stub(const char *wanted)const{
  }
  return matches.size()==1?matches[0]:0;
 }
-uint32_t instruction_mask(uint32_t w,bool frames){
+uint32_t instruction_mask(uint32_t w,bool frames,bool fp_is_frame){
  if((w&0x7c000000)==0x14000000)return 0xfc000000;
  if((w&0xff000010)==0x54000000||(w&0x7e000000)==0x34000000)return 0xff00001f;
  if((w&0x7e000000)==0x36000000)return 0xfff8001f;
  if((w&0x1f000000)==0x10000000)return 0x9f00001f;
  if((w&0x3b000000)==0x18000000)return 0xff00001f;
  unsigned rn=(w>>5)&31,rd=w&31;
- if((w&0x3b000000)==0x39000000)return frames&&(rn==15||rn==29||rn==31)?0xffffffff:0xffc003ff;
- if((w&0x3b200000)==0x38000000)return frames&&(rn==15||rn==29||rn==31)?0xffffffff:0xffe00fff;
- if((w&0xffc00000)==0x69400000)return frames&&(rn==15||rn==29||rn==31)?0xffffffff:0xffc07fff;
+ bool frame=rn==15||rn==31||(fp_is_frame&&rn==29);
+ if((w&0x3b000000)==0x39000000)return frames&&frame?0xffffffff:0xffc003ff;
+ if((w&0x3b200000)==0x38000000)return frames&&frame?0xffffffff:0xffe00fff;
+ if((w&0x3a000000)==0x28000000)return frames&&frame?0xffffffff:0xffc07fff;
  if((w&0x1f800000)==0x12800000)return 0xffe0001f;
- if((w&0x1f000000)==0x11000000)return frames&&rn==rd&&(rn==15||rn==29||rn==31)?0xffffffff:0xff8003ff;
+ if((w&0x1f000000)==0x11000000)return frames&&rn==rd&&frame?0xffffffff:0xff8003ff;
  return 0xffffffff;
 }
 uint64_t branch_target(uint32_t w,uint64_t pc){
@@ -202,7 +240,7 @@ int64_t instruction_immediate(uint32_t w,bool *valid){
  if((w&0x1f000000)==0x11000000)return int64_t((w>>10)&4095)<<((w&(1<<22))?12:0);
  if((w&0x3b000000)==0x39000000)return int64_t((w>>10)&4095)<<(w>>30);
  if((w&0x3b200000)==0x38000000){int n=(w>>12)&511;return(n&256)?n-512:n;}
- if((w&0xffc00000)==0x69400000){int n=(w>>15)&127;return ((n&64)?n-128:n)*4;}
+ if((w&0x3a000000)==0x28000000){unsigned v=(w>>26)&1,opc=(w>>30)&3,scale=v?(2+opc):(2+(opc>>1));int n=(w>>15)&127;return int64_t((n&64)?n-128:n)<<scale;}
  if(valid)*valid=false;return 0;
 }
 }

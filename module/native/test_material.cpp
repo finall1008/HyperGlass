@@ -184,7 +184,7 @@ static bool draw(uintptr_t c,const void*,const void*,const void*clip,uint64_t vi
 int main(){
  control_table[2]=(uintptr_t)destroy_resource;control_table[4]=(uintptr_t)free_control;
  allocator_ref=make_resource("allocator");hg::allocator_slot=0xc0;hg::command_slot=0xe8;context_table[0xc0/8]=(uintptr_t)allocator_maker;context_table[0xe8/8]=(uintptr_t)command_maker;
- blit_table[0x18/8]=(uintptr_t)shader_read;blit_table[0x28/8]=(uintptr_t)encode;
+ hg::shader_read_slot=0x20;hg::encode_slot=0x30;blit_table[0x20/8]=(uintptr_t)shader_read;blit_table[0x30/8]=(uintptr_t)encode;
  hg::create_texture=texture_maker;hg::create_blit=blit_maker;hg::add_copy=add_copy;hg::enqueue=enqueue;
  hg::original_acquire=acquire;hg::original_raster=raster;
  fake_context[0]=(uintptr_t)context_table;fake_context[1]=(uintptr_t)backend;backend[2]=(uintptr_t)state;content[0]=(uintptr_t)fake_context;canvas[0]=(uintptr_t)content;

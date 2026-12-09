@@ -244,8 +244,8 @@ void material_raster(uintptr_t closure){
  export_kind=previous_kind;export_target=previous_target;export_inputs=previous_inputs;export_home=previous_home;
 }
 using CreateTexture=void(*)(NativeRef*,uintptr_t,const void*,bool);CreateTexture create_texture=nullptr;
-// impeller::Context allocator and command-buffer slots from the current engine.
-uint32_t allocator_slot=0,command_slot=0;
+// impeller::Context and BlitPass vtable slots from the current engine.
+uint32_t allocator_slot=0,command_slot=0,shader_read_slot=0,encode_slot=0;
 using CreateBlit=void(*)(NativeRef*,uintptr_t);CreateBlit create_blit=nullptr;
 using AddCopy=bool(*)(uintptr_t,NativeRef*,NativeRef*,const void*,int64_t,int64_t,const char*,size_t,uint32_t);AddCopy add_copy=nullptr;
 using Enqueue=bool(*)(uintptr_t,NativeRef*);Enqueue enqueue=nullptr;
@@ -263,8 +263,8 @@ NativeRef clone_texture(uintptr_t context,NativeRef source,const int64_t*crop=nu
  constexpr char label[]="HyperGlass backdrop";
  bool ok=add_copy(blit.object,&src,&dst,region,0,0,label,sizeof(label)-1,0);released(src);released(dst);
  auto pass=*(uintptr_t**)blit.object;
- if(ok)ok=((bool(*)(uintptr_t,const NativeRef*))pass[0x18/8])(blit.object,&copy);
- if(ok)ok=((bool(*)(uintptr_t))pass[0x28/8])(blit.object);
+ if(ok)ok=((bool(*)(uintptr_t,const NativeRef*))pass[shader_read_slot/8])(blit.object,&copy);
+ if(ok)ok=((bool(*)(uintptr_t))pass[encode_slot/8])(blit.object);
  if(ok)ok=enqueue(context,&command.value);
  released(blit);
  if(!ok){released(copy);return {};}
@@ -688,11 +688,12 @@ bool install_material_hooks(uintptr_t base,const Program&program,const Resolved&
  add_copy=(AddCopy)entry(program,result,base,".material-add-copy");
  enqueue=(Enqueue)entry(program,result,base,".material-enqueue");
  allocator_slot=result.virtual_slots[0];command_slot=result.virtual_slots[1];
+ shader_read_slot=result.virtual_slots[2];encode_slot=result.virtual_slots[3];
  original_make_image=(MakeImage)entry(program,result,base,".material-make-image");
  buffer_contents=(BufferContents)entry(program,result,base,".material-buffer-contents");
  copy_host=(CopyHost)entry(program,result,base,".material-copy-host");
  cache_remove=(CacheRemove)entry(program,result,base,".material-cache-remove");
- if(!create_texture||!create_blit||!add_copy||!enqueue||!allocator_slot||!command_slot||!original_make_image||!buffer_contents||!copy_host||!cache_remove)return false;
+ if(!create_texture||!create_blit||!add_copy||!enqueue||!allocator_slot||!command_slot||!shader_read_slot||!encode_slot||!original_make_image||!buffer_contents||!copy_host||!cache_remove)return false;
  const HookSpec specs[]={
   {entry(program,result,base,".material-raster"),(void*)material_raster,(void**)&original_raster},
   {entry(program,result,base,".material-draw"),(void*)material_draw,(void**)&original_draw},

@@ -5,7 +5,8 @@ from dataclasses import dataclass,field
 import json,struct
 from elftools.elf.elffile import ELFFile
 from capstone import Cs,CS_ARCH_ARM64,CS_MODE_ARM
-from model import Model,Image,branch_target,immediate,words,arm_mask,SCENE_FLOOR,SCENE_CEIL
+from model import Model,Image,branch_target,immediate,words,arm_mask,SCENE_FLOOR,SCENE_CEIL,SYMBOL_ENTRY
+import rename
 H=Path(__file__).resolve().parent;ROOT=H.parents[1];EX=ROOT/'adapters';REFS=Path(os.environ.get('HYPERGLASS_REFERENCE_DIR',ROOT/'fixtures/reference'))
 # Minimum allocation size class (16-byte units) of config classes whose
 # reference layout is larger than the fields used by the adapters.
@@ -208,14 +209,26 @@ class Catalog:
   if self.widget_wrap:used.update(self.widget_wrap[1:4])
   read={c[1]for c in self.constraints}|{c[2]for c in self.constraints if c[2]>=0}
   image=self.model.image
+  native=image.path.name!='libapp.so'
   for i,a in enumerate(self.model.anchors):
    a.free_renaming=i in read and i not in used
    if a.free_renaming:
-    # Only the decoded operand varies; frame slots in the window identify it.
-    a.masks=tuple(mask if k==a.before else arm_mask(w,True)for k,(w,mask)in enumerate(zip(a.values,a.masks)))
-   # Allow the renamed fallback only where removing the true site leaves no
-   # confident alternative in the reference owner.
-   a.renamed_fallback=a.mode==0 and not self.model.renamed(image,a,removed=a.va)
+    # Dart keeps frame slots fixed to identify the site; native C++/Rust stack
+    # frames shift on rebuilds, so native context masks stack immediates too.
+    fp=self.model.owner_has_fp(image,image.owner(a.va))if native else True
+    a.masks=tuple(mask if k==a.before else arm_mask(w,not native,fp)for k,(w,mask)in enumerate(zip(a.values,a.masks)))
+   # Allow the renamed fallback when removing the true site leaves either no
+   # match or (for value-only constraints) only copies with the identical immediate.
+   if a.mode==0:
+    others=self.model.renamed(image,a,removed=a.va)
+    if not others:a.renamed_fallback=True
+    elif a.free_renaming:
+     try:
+      expected=immediate(a.values[a.before])
+      a.renamed_fallback=all(immediate(struct.unpack('<I',image.read(pc,4))[0])==expected for pc in others)
+     except ValueError:a.renamed_fallback=False
+    else:a.renamed_fallback=False
+   else:a.renamed_fallback=False
  def emit(self,name):
   self.classify()
   out=[]
@@ -390,15 +403,11 @@ def catalogs():
  e=Catalog(REFS/'launcher-801027722/libhyper_os_flutter.so')
  for line in (EX/'engine-patches.txt').read_text().splitlines():
   va,old,new=line.split();v=int(va,16);data=bytes.fromhex(new);e.units.append(Unit('Native glass backdrop and marked frame scheduling',v,data,2,False,e.model.add(v),code_ranges=[(v,v+len(data))]))
- for label,pc in [('.material-raster',0xeaf160),('.material-acquire',0xc39460),('.material-create-texture',0xb4d834),('.material-create-blit',0xb45578),('.material-add-copy',0xb43fd8),('.material-enqueue',0xb4608c),('.material-texture-size-abi',0xda3ccc),('.material-state-pair-abi',0xc39dc8)]:
-  e.units.append(Unit(label,pc,b'',2,False,e.model.add(pc,frames=True)))
- e.units.append(Unit('.material-make-image',0xc5dd7c,b'',2,False,e.model.add(0xc5dd7c,frames=True)))
- e.units.append(Unit('.material-image-ready',0xeaf710,b'',2,False,e.model.add(0xeaf710,frames=True)))
- e.units.append(Unit('.material-draw',0xc2ff38,b'',2,False,e.model.add(0xc2ff38,frames=True)))
- e.units.append(Unit('.material-bind',0xdf1e60,b'',2,False,e.model.add(0xdf1e60,frames=True)))
- for label,pc in [('.material-uniform',0xdf39ec),('.material-buffer-contents',0xddda34),('.material-copy-host',0xdddc40)]:e.units.append(Unit(label,pc,b'',2,False,e.model.add(pc,frames=True)))
- for label,pc in [('.material-cache-try-get',0xd54f84),('.material-cache-try-get-tinted',0xd55958),('.material-cache-remove',0xd5628c)]:
-  e.units.append(Unit(label,pc,b'',2,False,e.model.add(pc,frames=True)))
+ for label,pc in [('.material-raster',0xeaf160),('.material-acquire',0xc39460),('.material-create-texture',0xb4d834),('.material-create-blit',0xb45578),('.material-add-copy',0xb43fd8),('.material-enqueue',0xb4608c),('.material-make-image',0xc5dd7c),('.material-image-ready',0xeaf710),('.material-draw',0xc2ff38),('.material-bind',0xdf1e60),('.material-uniform',0xdf39ec),('.material-buffer-contents',0xddda34),('.material-copy-host',0xdddc40),('.material-cache-try-get',0xd54f84),('.material-cache-try-get-tinted',0xd55958),('.material-cache-remove',0xd5628c)]:
+  e.units.append(Unit(label,pc,b'',2,False,e.model.symbol_entry(pc)))
+ # TextureVK::GetSize (size_ at +0x20) and PassBlurState pair load (+0x10).
+ for pc,value in [(0xda3ccc,0x20),(0xc39dc8,0x10)]:
+  e.constraints.append((2,e.model.add(pc,frames=False),-1,value))
  for pc,value in [(0xd557e0,8),(0xd557f8,0x10),(0xd55810,0x14)]:
   e.constraints.append((2,e.model.add(pc,frames=False),-1,value))
  for pc in [0xdf1e94,0xdf3a14,0xdf3a18,0xdf1dd4,0xdf1dd8,0xddda40,0xddda90,0xd5e260]:
@@ -413,9 +422,11 @@ def catalogs():
  for pc in [0xeaf184,0xeaf2dc,0xc39d4c,0xc39db4,0xc2fc28,0xc2fb68,0xc2fc54,0xc39724,0xc39740,0xc39750,0xc39768,0xb44858,0xb44010,0xb44028,0xb4d8d0,0xc3992c]:
   value=immediate(struct.unpack('<I',e.model.image.read(pc,4))[0])
   e.constraints.append((2,e.model.add(pc,frames=False),-1,value))
- # Context::GetResourceAllocator and CreateCommandBuffer vtable loads. Engine
- # builds may insert virtual methods; the GPU copy uses the decoded slots.
- for index,pc in enumerate((0xc53f20,0x6d4d18)):
+ # Context::GetResourceAllocator, Context::CreateCommandBuffer,
+ # BlitPass::ConvertTextureToShaderRead and BlitPass::EncodeCommands vtable
+ # loads. Engine builds may insert virtual methods; the GPU copy uses the
+ # decoded slots.
+ for index,pc in enumerate((0xc53f20,0x6d4d18,0xc68a6c,0xc68a7c)):
   e.constraints.append((2,e.model.add(pc,frames=False),-1,index,'hg::ConstraintKind::VirtualSlot'))
  for pc in [0xeaf1a4,0xe81f34,0xc5e134,0xc5e10c,0xc5dde0,0xe9dbd8,0xe9dbf4,0xb44038]:
   value=immediate(struct.unpack('<I',e.model.image.read(pc,4))[0]);e.constraints.append((2,e.model.add(pc,frames=False),-1,value))
@@ -446,9 +457,43 @@ def catalogs():
   data=bytes.fromhex(r['replacement']);m.units.append(Unit('Shared MAML DOM parser',va,data,8,False,m.model.add(va),code_ranges=[(va,va+len(data))]))
  Catalog.relocate(m)
  return[a,e,m]
+def audit_roles(catalogs_list):
+ """Verify rename.roles() agrees with Capstone register banks on every known
+ instruction across all mode-0 anchor windows."""
+ md=Cs(CS_ARCH_ARM64,CS_MODE_ARM);md.detail=True
+ def reg_key(name):
+  if name in ('sp','wsp','xzr','wzr'):return (rename.GP,31)
+  if name=='fp':return (rename.GP,29)
+  if name=='lr':return (rename.GP,30)
+  if len(name)>=2 and name[0] in ('x','w') and name[1:].isdigit():return (rename.GP,int(name[1:]))
+  if len(name)>=2 and name[0] in ('v','q','d','s','h','b') and name[1:].isdigit():return (rename.FP,int(name[1:]))
+  return None
+ seen=set()
+ for c in catalogs_list:
+  for a in c.model.anchors:
+   if a.mode!=0:continue
+   for w in a.values:
+    if w in seen:continue
+    seen.add(w)
+    r=rename.roles(w)
+    if r is None:continue
+    ins=list(md.disasm(struct.pack('<I',w),0))
+    if not ins:continue
+    cs_r,cs_w=ins[0].regs_access()
+    got_r={(bank,(w>>shift)&31)for bank,shift in r[0]}
+    got_w={(bank,(w>>shift)&31)for bank,shift in r[1]}
+    exp_r={k for reg in cs_r if (k:=reg_key(ins[0].reg_name(reg))) is not None}
+    exp_w={k for reg in cs_w if (k:=reg_key(ins[0].reg_name(reg))) is not None}
+    # Ignore implicit SP/ZR and implicit LR used by BL/BLR/RET.
+    ignored={(rename.GP,31)}|({(rename.GP,30)}if ins[0].mnemonic in ('bl','blr','ret')else set())
+    got_all=(got_r|got_w)-ignored
+    exp_all=(exp_r|exp_w)-ignored
+    assert got_all==exp_all,(hex(w),ins[0].mnemonic,ins[0].op_str,got_all,exp_all)
+
 if __name__=='__main__':
  import sys
  result=catalogs();header='#pragma once\n#include "resolver.hpp"\n'+'\n'.join(c.emit('program'+str(i))for i,c in enumerate(result))+'\nstatic const hg::Program* hg_programs[]={&program0,&program1,&program2};\n'
+ audit_roles(result)
  destination=H.parent/'.build/adaptive_profiles.hpp';destination.parent.mkdir(exist_ok=True);destination.write_text(header)
  for c in result:
   print(c.model.image.path.name,'anchors',len(c.model.anchors),'units',len(c.units),'relocations',sum(len(u.relocations)for u in c.units),flush=True)

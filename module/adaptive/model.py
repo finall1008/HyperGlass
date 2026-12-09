@@ -11,9 +11,9 @@ from inspect_pair import Image,words
 import rename
 
 NAMED_CALL, OPERAND_SEQUENCE, BRANCH_DESTINATION, RELATIVE_SEQUENCE = range(6,10)
-SCENE_FLOOR, SCENE_CEIL = range(10,12)
+SCENE_FLOOR, SCENE_CEIL, SYMBOL_ENTRY = range(10,13)
 
-def arm_mask(w,frames=True):
+def arm_mask(w,frames=True,fp_is_frame=True):
  if w&0x7c000000==0x14000000:return 0xfc000000
  if w&0xff000010==0x54000000:return 0xff00001f
  if w&0x7e000000==0x34000000:return 0xff00001f
@@ -21,11 +21,12 @@ def arm_mask(w,frames=True):
  if w&0x1f000000==0x10000000:return 0x9f00001f
  if w&0x3b000000==0x18000000:return 0xff00001f
  rn=(w>>5)&31;rd=w&31
- if w&0x3b000000==0x39000000:return 0xffffffff if frames and rn in (15,29,31) else 0xffc003ff
- if w&0x3b200000==0x38000000:return 0xffffffff if frames and rn in (15,29,31) else 0xffe00fff
- if w&0xffc00000==0x69400000:return 0xffffffff if frames and rn in (15,29,31) else 0xffc07fff
+ frame=rn in (15,31)or(fp_is_frame and rn==29)
+ if w&0x3b000000==0x39000000:return 0xffffffff if frames and frame else 0xffc003ff
+ if w&0x3b200000==0x38000000:return 0xffffffff if frames and frame else 0xffe00fff
+ if w&0x3a000000==0x28000000:return 0xffffffff if frames and frame else 0xffc07fff
  if w&0x1f800000==0x12800000:return 0xffe0001f
- if w&0x1f000000==0x11000000:return 0xffffffff if frames and rn==rd and rn in (15,29,31) else 0xff8003ff
+ if w&0x1f000000==0x11000000:return 0xffffffff if frames and rn==rd and frame else 0xff8003ff
  return 0xffffffff
 
 def control_mask(w,mask):
@@ -57,8 +58,9 @@ def immediate(w):
  if w&0x3b000000==0x39000000:return ((w>>10)&4095)<<(w>>30)
  if w&0x3b200000==0x38000000:
   n=(w>>12)&511;return n-512 if n&256 else n
- if w&0xffc00000==0x69400000:
-  n=(w>>15)&127;return (n-128 if n&64 else n)*4
+ if w&0x3a000000==0x28000000:
+  v=(w>>26)&1;opc=(w>>30)&3;scale=(2+opc)if v else(2+(opc>>1))
+  n=(w>>15)&127;return (n-128 if n&64 else n)<<scale
  raise ValueError(hex(w))
 
 def edit_suffix(pattern,masks,target):
@@ -96,17 +98,22 @@ class Model:
   for base,data in self.image.loads:
    for i,w in enumerate(words(data[:len(data)//4*4])):
     if w&0xfc000000==0x94000000:self.callers[branch_target(w,base+i*4)].append(base+i*4)
+ def owner_has_fp(self,image,symbol):
+  if image.path.name=='libapp.so':return True
+  lo,hi=image.extent(symbol)
+  return rename.has_frame_pointer(words(image.read(lo,min(64,hi-lo))))
  def add(self,va,frames=None,control=False,window=None,qualify=True):
   if va in self.by_va:return self.by_va[va]
   s=self.image.owner(va);lo,hi=self.image.extent(s)
   if va in self.image.imports:s=(va,16,'@plt:'+self.image.imports[va]);lo,hi=va,va+16
   elif hi<=va:hi=va+44
   if frames is None:frames=not ('prepareIconLayers'in s[2]or'_textStyleWithFontSize'in s[2])
+  fp=self.owner_has_fp(self.image,s)if va not in self.image.imports else True
   before,after=(8,9)if control else(10,11)
   if control and s[2]=='IconComposer.applyStyle':before,after=2,1
   if window is not None:before,after=window
   start=max(lo,va-before*4);end=min(hi,va+after*4)
-  values=words(self.image.read(start,end-start));masks=tuple(control_mask(w,arm_mask(w,frames))if control else arm_mask(w,frames)for w in values)
+  values=words(self.image.read(start,end-start));masks=tuple(control_mask(w,arm_mask(w,frames,fp))if control else arm_mask(w,frames,fp)for w in values)
   a=Anchor(va,s[2],va-s[0],(va-start)//4,values,masks)
   index=len(self.anchors);self.by_va[va]=index;self.anchors.append(a)
   if control and s[2]=='MiuiWidgetGetxController.handleClick'and va in [0x1588534,0x158853c]:
@@ -157,6 +164,15 @@ class Model:
   index=self.add(va);a=self.anchors[index]
   a.mode=mode;a.delta=delta
   return index
+ def symbol_entry(self,va):
+  s=self.image.owner(va)
+  assert va==s[0]and len(self.image.names[s[2]])==1,hex(va)
+  if va in self.by_va:
+   a=self.anchors[self.by_va[va]];a.mode=SYMBOL_ENTRY;a.before=0;a.values=();a.masks=()
+   return self.by_va[va]
+  a=Anchor(va,s[2],0,0,(),(),mode=SYMBOL_ENTRY)
+  index=len(self.anchors);self.by_va[va]=index;self.anchors.append(a)
+  return index
  def helpers(self,image,owner,symbols):
   prefix=owner.rsplit('.',1)[0]+'.';seen={s[0]for s in symbols}
   for _ in range(2):
@@ -174,10 +190,11 @@ class Model:
  def renamed(self,target,a,qualifier=None,removed=None):
   # Close candidates of the renamed-window search in the owner itself; sibling
   # helper prologues look alike. `removed` replaces one word by a NOP.
-  fixed=rename.DART_FIXED if target.path.name=='libapp.so' else rename.NATIVE_FIXED;scored=[]
-  for symbol in target.names[a.owner]:
+  scored=[]
+  for symbol in target.named(a.owner,allow_cpp_path=a.free_renaming):
    if qualifier is not None and symbol[0]!=qualifier:continue
    base,end=target.extent(symbol);data=list(words(target.read(base,end-base)))
+   fixed=rename.DART_FIXED if target.path.name=='libapp.so' else (rename.NATIVE_FP_FIXED if rename.has_frame_pointer(data) else rename.NATIVE_FIXED)
    if removed is not None and base<=removed<end:data[(removed-base)//4]=0xd503201f
    for i,w in enumerate(data):
     if not rename.step(a.values[a.before],w,a.masks[a.before],fixed,{},{}):continue
@@ -186,10 +203,23 @@ class Model:
     if cost is not None:scored.append((cost,base+i*4))
   if not scored:return set()
   best=min(c for c,_ in scored);return {v for c,v in scored if c<best+rename.MARGIN}
+ def consensus_choice(self,target,a,choices,single_owner=False):
+  if len(choices)==1:return next(iter(choices))
+  if not choices or not a.free_renaming or not single_owner:return None
+  values=set()
+  for pc in choices:
+   w=struct.unpack('<I',target.read(pc,4))[0]
+   try:values.add(immediate(w))
+   except ValueError:return None
+  return min(choices) if len(values)==1 else None
  def resolve(self,target,index,cache=None):
   if cache is None:cache={}
   if index in cache:return cache[index]
   a=self.anchors[index];cache[index]=None
+  if a.mode==SYMBOL_ENTRY:
+   owners=target.named(a.owner,allow_cpp_path=False)
+   if len(owners)==1:cache[index]=owners[0][0]
+   return cache[index]
   if a.mode in (NAMED_CALL,OPERAND_SEQUENCE):
    destinations={s[0]for s in target.names[a.callee]};matches=set()
    if a.mode==NAMED_CALL and not destinations:return None
@@ -277,7 +307,8 @@ class Model:
    qualifier=branch_target(struct.unpack('<I',target.read(pc,4))[0],pc)
   candidates=[]
   # Small methods can delegate a color/style operation to a new private helper.
-  symbols=self.helpers(target,a.owner,list(target.names[a.owner]))
+  owners=target.named(a.owner,allow_cpp_path=a.free_renaming)
+  symbols=self.helpers(target,a.owner,list(owners))
   for symbol in symbols:
    if qualifier is not None and symbol[0]!=qualifier:continue
    base,end=target.extent(symbol);data=words(target.read(base,end-base))
@@ -293,5 +324,5 @@ class Model:
    # Rebuilt code keeps its data flow while registers and nearby code change;
    # mirror the native resolver's renamed-window fallback.
    possible=self.renamed(target,a,qualifier)
-  if len(possible)==1:cache[index]=next(iter(possible))
+  cache[index]=self.consensus_choice(target,a,possible,single_owner=len(owners)==1 and qualifier is None)
   return cache[index]

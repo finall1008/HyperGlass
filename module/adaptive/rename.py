@@ -12,9 +12,18 @@ GP, FP = 0, 1
 # platform register, dispatch table, null, thread, pool, heap base, FP and LR
 # are fixed ABI); register 31 is SP or ZR depending on the field.
 DART_FIXED = frozenset((15, 18, 21, 22, 26, 27, 28, 29, 30, 31))
-NATIVE_FIXED = frozenset((18, 29, 30, 31))
+NATIVE_FIXED = frozenset((18, 30, 31))
+NATIVE_FP_FIXED = frozenset((18, 29, 30, 31))
 # Indel budget and the runner-up margin for the renamed-window fallback.
 BUDGET, MARGIN = 8, 3
+
+
+def has_frame_pointer(prologue_words):
+    """True when a native function establishes x29 as its frame pointer."""
+    for w in prologue_words[:16]:
+        if w == 0x910003fd or (w & 0xff8003ff) == 0x910003fd:
+            return True
+    return False
 
 
 def roles(w):
@@ -30,8 +39,20 @@ def roles(w):
         return R(0), []
     if w & 0xfe1ffc1f == 0xd61f0000 or w & 0xfffffc1f == 0xd63f0000:  # br/blr/ret
         return R(5), []
+    if (w & 0xfffff01f) == 0xd503201f or (w & 0xfffff0ff) == 0xd50330bf:  # nop/hint/dmb/dsb
+        return [], []
     # Loads and stores.
     if w & 0x0a000000 == 0x08000000:
+        if (w & 0x3ffffc00) == 0x08dffc00:  # ldar/ldarb/ldarh
+            return R(5), R(0)
+        if (w & 0x3ffffc00) == 0x089ffc00:  # stlr/stlrb/stlrh
+            return R(5, 0), []
+        if (w & 0x3fff7c00) == 0x085f7c00:  # ldxr/ldaxr
+            return R(5), R(0)
+        if (w & 0x3fe07c00) == 0x08007c00:  # stxr/stlxr
+            return R(5, 0), R(16)
+        if (w & 0x3fa07c00) == 0x08a07c00:  # cas/casa/casl/casal
+            return R(5, 16, 0), R(16)
         simd = bool(w & (1 << 26))
         T = V if simd else R
         if w & 0x3a000000 == 0x28000000:  # load/store pair
@@ -42,6 +63,8 @@ def roles(w):
             return (reads, writes + T(0, 10)) if load else (reads + T(0, 10), writes)
         if w & 0x3b000000 == 0x18000000:  # literal
             return [], T(0)
+        if not simd and (w & 0x3b200c00) == 0x38200000:  # LSE atomics (ldadd/swp/...)
+            return R(5, 16), R(0)
         if w & 0x3b000000 == 0x39000000 or w & 0x3b200000 == 0x38000000 or w & 0x3b200c00 == 0x38200800:
             opc = (w >> 22) & 3
             load = opc != 0 if not simd else opc in (1, 3)
@@ -72,16 +95,28 @@ def roles(w):
         return R(5), R(0)
     if w & 0x1f000000 == 0x1b000000:  # 3-source
         return R(5, 16, 10), R(0)
-    # Scalar floating point and the moves between banks used by Dart.
-    if w & 0x5f200c00 == 0x1e200800 or w & 0x5f20fc00 == 0x1e202000:  # fp 2-source, fcmp
-        return (V(5, 16), V(0)) if w & 0x5f200c00 == 0x1e200800 else (V(5, 16), [])
-    if w & 0x5f207c00 == 0x1e204000:  # fp 1-source (fmov/fabs/fneg/fsqrt/fcvt)
+    # Scalar floating point and SIMD/GP moves.
+    if w & 0x5f200c00 in (0x1e200800, 0x1e200c00) or w & 0x5f20fc00 == 0x1e202000:  # fp 2-source, fcsel, fcmp
+        return (V(5, 16), V(0)) if w & 0x5f200c00 in (0x1e200800, 0x1e200c00) else (V(5, 16), [])
+    if w & 0x5f207c00 == 0x1e204000:  # fp 1-source (fmov/fabs/fneg/fsqrt/fcvt/frint)
         return V(5), V(0)
     if w & 0x5f20fc00 == 0x1e200000:  # fp <-> integer conversions and fmov
         rm = (w >> 16) & 7  # opcode
         to_fp = rm in (2, 3, 7)  # scvtf/ucvtf/fmov(gp->fp)
         return (R(5), V(0)) if to_fp else (V(5), R(0))
-    if w & 0x9fe08400 == 0x0e000400 or w & 0xbf208400 == 0x0e200400:  # simd copy/3-same (mov v.16b)
+    if (w & 0xbfe0fc00) in (0x0e003c00, 0x0e002c00):  # umov / smov (simd element -> gp)
+        return V(5), R(0)
+    if (w & 0xffe0fc00) == 0x4e001c00:  # ins (gp -> simd element)
+        return R(5) + V(0), V(0)
+    if (w & 0xbfe0fc00) == 0x0e000c00:  # dup (gp -> simd vector)
+        return R(5), V(0)
+    if (w & 0xbfe0fc00) == 0x0e000400:  # dup (simd element -> vector)
+        return V(5), V(0)
+    if (w & 0xffe08400) == 0x6e000400:  # ins (simd element -> simd element)
+        return V(5, 0), V(0)
+    if (w & 0x9f000400) == 0x0f000400:  # movi / mvni / fmov (vector imm)
+        return [], V(0)
+    if w & 0xbf200400 == 0x0e200400:  # simd 3-same (incl. mov v.16b)
         return V(5, 16), V(0)
     if w & 0x5f201c00 == 0x1e201000:  # fmov immediate
         return [], V(0)
