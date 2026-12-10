@@ -107,7 +107,7 @@ class Model:
   s=self.image.owner(va);lo,hi=self.image.extent(s)
   if va in self.image.imports:s=(va,16,'@plt:'+self.image.imports[va]);lo,hi=va,va+16
   elif hi<=va:hi=va+44
-  if frames is None:frames=not ('prepareIconLayers'in s[2]or'_textStyleWithFontSize'in s[2])
+  if frames is None:frames=not ('prepareIconLayers'in s[2]or'_buildLayersFromIconInfo'in s[2]or'_textStyleWithFontSize'in s[2])
   fp=self.owner_has_fp(self.image,s)if va not in self.image.imports else True
   before,after=(8,9)if control else(10,11)
   if control and s[2]=='IconComposer.applyStyle':before,after=2,1
@@ -187,6 +187,14 @@ class Model:
    symbols+=added
    if not added:break
   return symbols
+ def private_helpers(self,image,owner,symbols):
+  if owner.startswith(('_Z','_R','@'))or'.'not in owner or len(symbols)>=64:return symbols
+  prefix=owner.rsplit('.',1)[0]+'._';seen={s[0]for s in symbols}
+  for s in image.symbols:
+   if s[2].startswith(prefix)and s[0]not in seen:
+    symbols.append(s);seen.add(s[0])
+    if len(symbols)>=64:break
+  return symbols
  def renamed(self,target,a,qualifier=None,removed=None):
   # Close candidates of the renamed-window search in the owner itself; sibling
   # helper prologues look alike. `removed` replaces one word by a NOP.
@@ -225,8 +233,7 @@ class Model:
    if a.mode==NAMED_CALL and not destinations:return None
    owners=list(target.names[a.owner])
    functions=self.helpers(target,a.owner,list(owners))if a.follow_helpers else owners
-   for index_in_range,symbol in enumerate(functions):
-    if index_in_range==len(owners) and matches:break
+   def scan_owner(symbol):
     lo,hi=target.extent(symbol)
     code=words(target.read(lo,hi-lo))
     for i,w in enumerate(code):
@@ -235,6 +242,13 @@ class Model:
       seq=code[i:i+len(a.values)]
       if len(seq)==len(a.values)and all((x&m)==(y&m)for x,y,m in zip(seq,a.values,a.masks))and all((seq[x]>>sx)&31==(seq[y]>>sy)&31 for x,sx,y,sy in a.relations):matches.add(pc+a.before*4)
      elif w&0xfc000000==0x94000000 and branch_target(w,pc)in destinations and lo<=pc+a.delta<=hi-4:matches.add(pc+a.delta)
+   for index_in_range,symbol in enumerate(functions):
+    if index_in_range==len(owners) and matches:break
+    scan_owner(symbol)
+   if a.follow_helpers and not matches and owners:
+    before_private=len(functions)
+    self.private_helpers(target,a.owner,functions)
+    for symbol in functions[before_private:]:scan_owner(symbol)
    if len(matches)==1:cache[index]=next(iter(matches))
    return cache[index]
   if a.mode in (BRANCH_DESTINATION,RELATIVE_SEQUENCE):
@@ -242,23 +256,46 @@ class Model:
    if source is None:return None
    branch=source+a.delta
    dest=branch_target(words(target.read(branch,4))[0],branch)if a.mode==BRANCH_DESTINATION else branch
-   start=dest-a.before*4 if dest is not None else 0
-   lo,hi=target.extent(target.owner(source))
-   if lo<=start and start+4*len(a.values)<=hi and all((x&m)==(y&m)for x,y,m in zip(words(target.read(start,4*len(a.values))),a.values,a.masks)):cache[index]=dest
+   if dest>=a.before*4 if dest is not None else False:
+    start=dest-a.before*4
+    owners=list(target.names[a.owner]);owner_count=len(owners)
+    self.helpers(target,a.owner,owners)
+    if not any(target.extent(owner)[0]<=branch<target.extent(owner)[1]for owner in owners)and owner_count:
+     self.private_helpers(target,a.owner,owners)
+    for owner in owners:
+     lo,hi=target.extent(owner)
+     if lo<=branch<hi and lo<=start and start+4*len(a.values)<=hi and all((x&m)==(y&m)for x,y,m in zip(words(target.read(start,4*len(a.values))),a.values,a.masks)):cache[index]=dest
    return cache[index]
   if a.mode==5:
    marker=self.resolve(target,a.dependency,cache)
    if marker is None:return None
    destinations={s[0]for s in target.names[a.callee]};matches=[]
-   for symbol in target.names[a.owner]:
-    lo,hi=target.extent(symbol)
-    if not lo<=marker<hi:continue
+   owners=list(target.names[a.owner]);had_owner=bool(owners)
+   self.helpers(target,a.owner,owners)
+   def find_owner(start):
+    for symbol in owners[start:]:
+     lo,hi=target.extent(symbol)
+     if lo<=marker<hi:return lo,hi
+    return None
+   containing=find_owner(0)
+   if containing is None and had_owner:
+    before_private=len(owners)
+    self.private_helpers(target,a.owner,owners)
+    containing=find_owner(before_private)
+   if containing is not None:
+    lo,hi=containing
     for pc in range(marker,hi,4):
      word=struct.unpack('<I',target.read(pc,4))[0]
      if word&0xfc000000==0x94000000 and branch_target(word,pc)in destinations:
       result=pc+a.delta;core=struct.unpack('<I',target.read(result,4))[0]
       if core&a.masks[a.before]==a.values[a.before]&a.masks[a.before]:matches.append(result)
       break
+   if not had_owner or not destinations:
+    for pc in range(marker,marker+0x200,4):
+     word=struct.unpack('<I',target.read(pc,4))[0]
+     if word&0xfc000000==0x94000000:
+      result=pc+a.delta;core=struct.unpack('<I',target.read(result,4))[0]
+      if core&a.masks[a.before]==a.values[a.before]&a.masks[a.before]:matches.append(result)
    if len(set(matches))==1:cache[index]=matches[0]
    return cache[index]
   if a.mode==4:
@@ -309,16 +346,22 @@ class Model:
   # Small methods can delegate a color/style operation to a new private helper.
   owners=target.named(a.owner,allow_cpp_path=a.free_renaming)
   symbols=self.helpers(target,a.owner,list(owners))
-  for symbol in symbols:
-   if qualifier is not None and symbol[0]!=qualifier:continue
-   base,end=target.extent(symbol);data=words(target.read(base,end-base))
-   core=a.values[a.before];mask=a.masks[a.before]
-   for i,w in enumerate(data):
-    if w&mask!=core&mask:continue
-    before=min(i,a.before+2);after=min(len(data)-i-1,len(a.values)-a.before-1+2)
-    left=edit_suffix(a.values[:a.before],a.masks[:a.before],data[i-before:i])
-    right=edit_suffix(tuple(reversed(a.values[a.before+1:])),tuple(reversed(a.masks[a.before+1:])),tuple(reversed(data[i+1:i+1+after])))
-    if left+right<=2:candidates.append((left+right,base+i*4))
+  def scan_symbols(batch):
+   for symbol in batch:
+    if qualifier is not None and symbol[0]!=qualifier:continue
+    base,end=target.extent(symbol);data=words(target.read(base,end-base))
+    core=a.values[a.before];mask=a.masks[a.before]
+    for i,w in enumerate(data):
+     if w&mask!=core&mask:continue
+     before=min(i,a.before+2);after=min(len(data)-i-1,len(a.values)-a.before-1+2)
+     left=edit_suffix(a.values[:a.before],a.masks[:a.before],data[i-before:i])
+     right=edit_suffix(tuple(reversed(a.values[a.before+1:])),tuple(reversed(a.masks[a.before+1:])),tuple(reversed(data[i+1:i+1+after])))
+     if left+right<=2:candidates.append((left+right,base+i*4))
+  scan_symbols(symbols)
+  if not candidates and qualifier is None and owners:
+   before_private=len(symbols)
+   self.private_helpers(target,a.owner,symbols)
+   scan_symbols(symbols[before_private:])
   exact={v for score,v in candidates if score==0};possible=exact or{v for score,v in candidates}
   if not possible and a.renamed_fallback:
    # Rebuilt code keeps its data flow while registers and nearby code change;

@@ -181,6 +181,12 @@ uint64_t ElfImage::symbol_end(const Symbol&s)const{
  uint64_t end=s.value+s.size;for(const auto&next:symbols_)if(next.value>s.value){end=std::max(end,next.value);break;}
  return std::min(end,span_);
 }
+uint64_t ElfImage::owner_entry(uint64_t address)const{
+ auto it=std::upper_bound(symbols_.begin(),symbols_.end(),address,[](uint64_t target,const Symbol&s){return target<s.value;});
+ if(it==symbols_.begin())return 0;
+ --it;
+ return address<symbol_end(*it)?it->value:0;
+}
 uint64_t ElfImage::import_stub(const char *wanted)const{
  const Elf64_Ehdr *eh=nullptr;if(!header(data_,&eh))return 0;
  uint64_t symbols=0,strings=0,strings_size=0,relocations=0,relocations_size=0;

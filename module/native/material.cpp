@@ -44,7 +44,8 @@ std::map<uintptr_t,HomeMaterial>materials;
 uint64_t material_stamp=0;
 std::atomic<float> display_density{0};
 constexpr uint32_t scene_ready=1,workspace_scrolling=2,scene_flags=3;
-// The upper bits version the scene and workspace state together.
+// The upper bits version app/Recents scene transitions; workspace_scrolling
+// pauses updates during page motion without resetting a confirmed Home scene.
 std::atomic<uint32_t> home_scene_epoch{scene_ready};
 
 struct MaterialTarget {
@@ -611,7 +612,10 @@ void set_home_material_ready(bool ready){
  update_scene_flag(scene_ready,ready);
 }
 void set_workspace_scrolling(bool scrolling){
- update_scene_flag(workspace_scrolling,scrolling);
+ auto epoch=home_scene_epoch.load(std::memory_order_relaxed);
+ while(bool(epoch&workspace_scrolling)!=scrolling&&
+       !home_scene_epoch.compare_exchange_weak(
+        epoch,epoch^workspace_scrolling,std::memory_order_relaxed)){}
 }
 unsigned queue_material_target(unsigned kind,unsigned x,unsigned y,const HgCaptureTransform&transform){
  std::lock_guard<std::mutex>lock(targets_mutex);

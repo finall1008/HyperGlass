@@ -379,6 +379,13 @@ int main(){
  observe(true,7200);assert(home.generation==39);
  hg::set_home_material_ready(true);observe(true,7300);assert(home.generation==39);
  observe(true,7350);assert(home.generation==40);
+ // Ending a page scroll on a confirmed resting Home scene accepts the new
+ // page's wallpaper on the first resting draw even when ticks are sparse.
+ hg::set_workspace_scrolling(true);
+ *(uintptr_t*)(state+0x18)=41;observe(true,7400);observe(true,7450);
+ assert(home.generation==40);
+ hg::set_workspace_scrolling(false);
+ observe(true,8500);assert(home.generation==41);
  puts("PASS workspace motion preserves the resting texture and scroll end cannot reopen an app scene");
  // A return export leaves out only full-screen glass that resting Home never
  // drew. A rebuilt icon with an unrecorded backdrop ID still renders.

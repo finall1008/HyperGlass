@@ -575,6 +575,13 @@ void select_maml_repaint_key(uintptr_t*r){
  if(!(owner&1)||owner==nil)return;
  auto elements=dart_map_entries(heap+dart_value<uint32_t>(owner+abi.element_map),heap,nil);
  if(!elements.size||mounted_key(elements,uint32_t(r[1])))return;
+ // Folder previews wrap MAML icons inside a glass boundary keyed by the
+ // controller. Keep the controller's unmounted capture key so the preview
+ // fallback captures that outer boundary instead of the inner MAML boundary.
+ const auto scope=icon_key_scope(r);
+ const uintptr_t controller=model==r[0]?r[2]:r[0];
+ if((images[0].result.ready&HG_PREVIEW_GLASS)&&scope.object(controller)&&
+    preview_holder(scope,elements,uint32_t(controller)))return;
 
  // A mounted MAML boundary uses the same model identity across render
  // surfaces. Match its repaint tag while allowing an instance namespace.

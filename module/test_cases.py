@@ -25,13 +25,15 @@ APP_FAILURES = {
     'sf-return-layout': 2 | P, 'material-scene-layout': 2 | P,
     'detached-capture-identity': 2 | P, 'workspace-scroll-layout': 2 | P,
     'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2 | P, 'badge-layout': 32, 'icon-layout': 1 | P,
-    'preview-layout': P, 'preview-patch-renamed': P,
+    'preview-layout': P, 'preview-patch-renamed': P, 'sf-owner-mismatch': 2 | P,
 }
 # Fixture mode -> reference anchor VAs that must resolve to their own address
 # after a rebuild-like change that keeps every feature.
 APP_MIGRATIONS = {
     'preview-renamed': [0x155ff60, 0x155ff9c, 0x155ffa4],
     'preview-frame-grown': [0x155ff0c],
+    'sf-helper-split': [0x155ff60, 0x1b482a8, 0x1b482dc, 0x1c89bc8, 0x1c89c1c, 0x1c89c58, 0x1c89e44, 0x1c8a2c0],
+    'sf-near-return': [0x1c89bc8, 0x1c8a2c0],
 }
 ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout', 'engine-hook-signature', 'engine-consensus-conflict')
 # Engine fixture mode -> impeller::Context & BlitPass slots the resolver must decode.
@@ -80,6 +82,19 @@ def check_plan(name, plan):
     if name in APP_MIGRATIONS:
         resolved = dict(map(tuple, plan['anchors']))
         assert all(resolved.get(va) == va for va in APP_MIGRATIONS[name]), name
+    if name in ('sf-helper-split', 'sf-near-return'):
+        slots = frame_slot_relocations(plan)
+        if name == 'sf-helper-split':
+            assert slots == {
+                'source_tag_hero': -0x118,
+                'preview_context_width': -0x48,
+                'preview_context_key': -0x48,
+                'preview_capture_layers': -0x20,
+                'preview_capture_window': -0x130,
+            }, slots
+        else:
+            assert slots['source_tag_hero'] == -0x30, slots
+            assert any(at == plan['base'] + 0x1c89658 and group == 2 and len(raw) == 24 for at, raw, group in plan['patches']), name
     if name in ENGINE_FAILURES:
         assert plan['patches'] == [], name
     if name == 'engine':
@@ -119,7 +134,30 @@ def report_compatibility(resolve):
         print(f'compatibility {name}: ready={ready.group(1) if ready else "?"} (reference {FULL})')
 
 
+def frame_slot_relocations(plan):
+    """Decode relocated movn x17 frame slots for kind-11 symbols in capture.elf."""
+    from elftools.elf.elffile import ELFFile
+    with (H.parent / 'adapters/transitions/capture.elf').open('rb') as stream:
+        syms = {s.name: s['st_value'] for s in ELFFile(stream).get_section_by_name('.symtab').iter_symbols()}
+    names = ('source_tag_hero', 'preview_context_width', 'preview_context_key', 'preview_capture_layers', 'preview_capture_window')
+    out = {}
+    for sym in names:
+        target = syms[sym]
+        for source, _, data, _ in plan['adapters']:
+            code = bytes.fromhex(data)
+            off = target - source
+            if 0 <= off <= len(code) - 4:
+                word = int.from_bytes(code[off:off + 4], 'little')
+                assert (word & 0xffe0001f) == 0x92800011, (sym, hex(word))
+                out[sym] = -(1 + ((word >> 5) & 0xffff))
+                break
+        else:
+            raise AssertionError(f'missing relocated frame-slot symbol {sym}')
+    return out
+
+
 def runtime_plan_arguments(plans):
     cases = [('reference', REFERENCE / 'libapp.so'), ('future', plans / 'future.so')]
+    cases += [(mode, plans / (mode + '.so')) for mode in ('sf-helper-split', 'sf-near-return')]
     cases += [(mode, plans / (mode + '.so')) for mode, groups in APP_FAILURES.items() if not groups & 2]
     return [argument for name, file in cases for argument in (plans / (name + '.json'), file)]

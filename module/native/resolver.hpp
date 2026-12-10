@@ -32,7 +32,7 @@ struct Unit {
 };
 struct Config { uint8_t slot,kind;int16_t subtract_slot;int32_t anchor;uint32_t source_tag; };
 // VirtualSlot decodes a validated vtable load; delta selects Resolved::virtual_slots.
-enum class ConstraintKind : uint8_t { Equal, Minimum, VirtualSlot };
+enum class ConstraintKind : uint8_t { Equal, Minimum, VirtualSlot, SameOwner };
 struct Constraint { uint32_t group;int32_t left,right;int32_t delta;ConstraintKind kind=ConstraintKind::Equal; };
 struct WidgetWrap {
  size_t unit;

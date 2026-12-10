@@ -555,7 +555,10 @@ preview_glass_default:
 preview_glass_width:
  // buildBackground keeps its receiver only in the closure context. Pass the
  // preview width box there; preview_radius sizes the corners from it.
- ldur x16,[x29,#-0x40]
+.global preview_context_width
+preview_context_width:
+ mov x17,#-0x40
+ ldr x16,[x29,x17]
  ldur w1,[x16,#0x17]
  add x1,x1,x28,lsl #32
 preview_glass_frame:
@@ -698,8 +701,11 @@ preview_boundary_key:
  // _buildIconItem keeps the item's controller in its closure context. The
  // runtime allocates the key from the thread's inline allocation space, so
  // no safepoint occurs; without one the boundary stays keyless.
- ldr x17,[x29]
- ldur x17,[x17,#-0x40]
+ ldr x16,[x29]
+.global preview_context_key
+preview_context_key:
+ mov x17,#-0x40
+ ldr x17,[x16,x17]
  ldur w1,[x17,#0x1b]
  add x1,x1,x28,lsl #32
  mov x16,#15
@@ -766,7 +772,8 @@ preview_capture_layers:
  // SfAnimIconCapture: the controller's capture key has no element. A folder
  // preview boundary carries the controller's preview key; capture it the
  // same way, or keep the original image fallback.
- ldur x1,[x29,#-0x18]
+ mov x17,#-0x18
+ ldr x1,[x29,x17]
  mov x16,#16
  bl capture_bridge
  cbz x16,preview_layers_none

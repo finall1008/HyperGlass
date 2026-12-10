@@ -101,7 +101,7 @@ void test_icon_global_key(){
  puts("PASS icon GlobalKey retake and registration distinguish attached owners, other attached icons, copies and detached holders");
 }
 void test_preview_global_key(){
- alignas(16) uint8_t objects[0x800]{};
+ alignas(16) uint8_t objects[0x1000]{};
  const uintptr_t arena=(uintptr_t)objects+1,heap=arena&~uintptr_t(0xffffffff);
  const uintptr_t nil=arena,root=arena+0x20,preview=arena+0x40,copy=arena+0x60,detached=arena+0x80,
                  holder=arena+0xa0,element=arena+0xc0,widget=arena+0xe0,key=arena+0x100,equal=arena+0x120,
@@ -123,7 +123,8 @@ void test_preview_global_key(){
  alignas(16) uint8_t space[48]{};
  thread[2]=(uintptr_t)statics;statics[1]=binding;field(binding+0xf,owner);
  thread[12]=(uintptr_t)space;thread[13]=(uintptr_t)space+sizeof(space);
- uintptr_t dispatch[8]{},pool[]={0,arena+0x220},frame[]={widget,0,0},registers[31]{};
+ uintptr_t dispatch[8]{},pool[10]{},frame[]={widget,0,0},registers[31]{};
+ pool[1]=arena+0x220;
  registers[20]=(uintptr_t)dispatch;registers[21]=nil;registers[25]=(uintptr_t)thread;registers[26]=(uintptr_t)pool;
  registers[27]=heap>>32;registers[28]=(uintptr_t)(frame+2);
 
@@ -168,7 +169,37 @@ void test_preview_global_key(){
  // Typed GlobalObjectKeys of the app keep stock behavior.
  field(key+7,controller);check(preview,copy,0,0);field(key+7,nil);
  abi.preview_header=0;check(preview,copy,0,0);
- abi={};maml={};
+ abi.preview_header=header;
+ const uintptr_t model=arena+0x240,maml_key=arena+0x260,tag_map=arena+0x280,
+                 tag_data=arena+0x2a0,tag_name=arena+0x300,unmounted_key=arena+0x360,
+                 elements_data=arena+0x400;
+ maml.tag_map=0;maml.string_class=0x73;statics[0]=tag_map;
+ field(model+3,1234);
+ field(tag_map+0xf,tag_data);field(tag_map+0x13,4);field(tag_data+0xb,4);
+ field(tag_data+0xf,tag_name);field(tag_data+0x13,maml_key);
+ const char maml_label[]="folder_icon_mamlIcon_1234_repaint";
+ const uint32_t maml_label_len=sizeof(maml_label)-1;
+ field(tag_name-1,uint32_t(maml.string_class<<12));
+ field(tag_name+7,uint32_t(maml_label_len<<1));
+ memcpy(reinterpret_cast<void*>(tag_name+15),maml_label,maml_label_len);
+ field(registry+0xf,elements_data);field(registry+0x13,12);field(elements_data+0xb,12);
+ field(elements_data+0xf,other);field(elements_data+0x13,copy);
+ field(elements_data+0x17,equal);field(elements_data+0x1b,holder);
+ field(elements_data+0x1f,maml_key);field(elements_data+0x23,element);
+ auto check_maml=[&](uint32_t ready,uintptr_t r0,uintptr_t r2,uintptr_t expected_key){
+  result.ready=ready;
+  registers[0]=r0;registers[1]=unmounted_key;registers[2]=r2;registers[16]=model;
+  registers[15]=9;export_dispatch(registers);
+  assert(registers[1]==expected_key);
+ };
+ // A mounted folder preview keeps the unmounted capture key across either
+ // register order so SF falls back to the glass preview boundary; disabling
+ // preview glass or removing the preview boundary falls back to the MAML key.
+ check_maml(HG_PREVIEW_GLASS,model,controller,unmounted_key);
+ check_maml(HG_PREVIEW_GLASS,controller,model,unmounted_key);
+ check_maml(HG_PREVIEW_GLASS,model,root,maml_key);
+ check_maml(0,model,controller,maml_key);
+ result.ready=0;abi={};maml={};
  puts("PASS folder preview GlobalObjectKey allocation, capture lookup, retake and registration");
 }
 }

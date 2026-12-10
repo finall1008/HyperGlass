@@ -148,7 +148,7 @@ class Catalog:
   # Replay current compiler frame slots and canonical empty-widget pool loads.
   if self.model.image.path.name!='libapp.so':return
   linked=ELFFile(open(EX/'transitions/capture.elf','rb'));syms={s.name:s['st_value']for s in linked.get_section_by_name('.symtab').iter_symbols()}
-  for symbol,reference in [('android_text_inline',0x105ca20),('android_spanned_text',0xd0ebb0),('android_hint_text',0x11b854c),('bytes_gateway',0x1c8a790),('android_empty_widget',0x1219d58),('android_empty_widget',0x1219d5c),('source_tag_hero',0x1c89438),('source_tag_prefix',0xa1f258),('source_tag_prefix',0xa1f25c),('mark_floor_store',0x1a7f0d4),('mark_ceil_store',0x1a7f244)]:
+  for symbol,reference in [('android_text_inline',0x105ca20),('android_spanned_text',0xd0ebb0),('android_hint_text',0x11b854c),('bytes_gateway',0x1c8a790),('android_empty_widget',0x1219d58),('android_empty_widget',0x1219d5c),('source_tag_prefix',0xa1f258),('source_tag_prefix',0xa1f25c),('mark_floor_store',0x1a7f0d4),('mark_ceil_store',0x1a7f244)]:
    pc=syms[symbol];unit=self.unit_at(pc);assert unit
    old=struct.unpack('<I',self.model.image.read(reference,4))[0]
    positions=[]
@@ -159,6 +159,17 @@ class Catalog:
    if symbol in ('android_text_inline','android_spanned_text','android_hint_text'):
     color_mask=struct.unpack_from('<I',unit.data,q-unit.source-4)[0]
     unit.relocations.append(Reloc(q-unit.source-4,9,Target(reference,self.model.add(reference),0),color_mask))
+  for symbol,reference,anchor in [
+   ('source_tag_hero',0x1c8a2c0,self.model.named_call(0x1c8a2c0,'MamlWidgetGetxController.getByHeroTagPackageName',follow_helpers=True)),
+   ('preview_context_width',0x155ff60,self.model.add(0x155ff60,frames=False)),
+   ('preview_context_key',0x155ff60,self.model.add(0x155ff60,frames=False)),
+   ('preview_capture_layers',0x1b482a8,self.model.named_call(0x1b482a8,'ShortcutIconGetxController.get',follow_helpers=True)),
+   ('preview_capture_window',0x1c89c1c,self.model.named_call(0x1c89c1c,'ShortcutIconGetxController.get',follow_helpers=True)),
+  ]:
+   pc=syms[symbol];unit=self.unit_at(pc);assert unit
+   orig=struct.unpack_from('<I',unit.data,pc-unit.source)[0]
+   assert (orig&0xffe0001f)==0x92800011,(symbol,hex(orig))
+   unit.relocations.append(Reloc(pc-unit.source,11,Target(reference,anchor,0),orig))
   default_text=self.unit_at(0xd0ec58)
   default_text.relocations.append(Reloc(0,10,Target(0xd0eba8,self.model.add(0xd0eba8),0),0))
   span_store=0xd0fae4;span=self.unit_at(syms['span_direct'])
@@ -201,13 +212,15 @@ class Catalog:
   # Anchors that only supply a decoded operand to a constraint may match
   # under any register renaming. Patch sites, resume points, relocation and
   # dependency targets carry register assumptions of the adapters.
-  used=set()
+  used=set();slot_anchors=set()
   for u in self.units:
-   used.update(x for x in (u.anchor,u.guard)if x>=0);used.update(r.target.anchor for r in u.relocations if r.target.anchor>=0)
+   used.update(x for x in (u.anchor,u.guard)if x>=0)
+   for r in u.relocations:
+    if r.target.anchor>=0:(slot_anchors if r.kind==11 else used).add(r.target.anchor)
   used.update(c.anchor for c in self.config)
   for a in self.model.anchors:used.update(x for x in (a.dependency,a.qualifier)if x>=0)
   if self.widget_wrap:used.update(self.widget_wrap[1:4])
-  read={c[1]for c in self.constraints}|{c[2]for c in self.constraints if c[2]>=0}
+  read={c[1]for c in self.constraints}|{c[2]for c in self.constraints if c[2]>=0}|slot_anchors
   image=self.model.image
   native=image.path.name!='libapp.so'
   for i,a in enumerate(self.model.anchors):
@@ -302,7 +315,7 @@ def snapshot_anchors(model):
   (0xfffffc00,0xfffffc00,0xff80001f,*([0xffffffff]*11)),
   ((0,0,1,5),(1,0,2,5)))
  for pc in (0x1b18ac0,0x1b48494,0x1b49f2c,0x1c8ae94):
-  model.named_call(pc,'RenderRepaintBoundary.toImage',delta=4)
+  model.named_call(pc,'RenderRepaintBoundary.toImage',delta=4,follow_helpers=True)
  model.named_call(0x1a7efa0,'OffsetLayer._createSceneForImage',delta=4)
  for pc,mode in ((0x1a7f0d4,SCENE_FLOOR),(0x1a7f244,SCENE_CEIL)):
   model.scene_mark(pc,mode,0)
@@ -346,8 +359,21 @@ def catalogs():
  for pc,value in [(0x155ff8c,0xe15c),(0x155ff90,0x30000),(0x155ff9c,0x17)]:a.constraints.append((256,a.model.add(pc,frames=False),-1,value))
  # Preview keys: _buildIconItem's closure context holds the item controller;
  # both SF capture functions keep the controller in the frame slot read by
- # the preview capture fallback.
- for pc,value in [(0x155ff60,-0x40),(0x155ffa4,0x1b),(0x1b482b4,-0x18),(0x1c89c2c,-0x128)]:a.constraints.append((256,a.model.add(pc,frames=False),-1,value))
+ # the preview capture fallback. Verify each slot shares the frame owner of
+ # the adapter that reads it.
+ a.constraints.append((256,a.model.add(0x155ffa4,frames=False),-1,0x1b))
+ hero_call=a.model.named_call(0x1c8a2c0,'MamlWidgetGetxController.getByHeroTagPackageName',follow_helpers=True)
+ layers_controller=a.model.named_call(0x1b482a8,'ShortcutIconGetxController.get',follow_helpers=True)
+ window_controller=a.model.named_call(0x1c89c1c,'ShortcutIconGetxController.get',follow_helpers=True)
+ context_slot=a.model.add(0x155ff60,frames=False)
+ for group,site,slot_anchor in [
+  (2,a.model.add(0x1c89bc8),hero_call),
+  (256,a.model.add(0x1c89c58),window_controller),
+  (256,a.model.add(0x1b482dc),layers_controller),
+  (256,a.model.add(0x156014c),context_slot),
+  (256,a.model.add(0x156055c),context_slot),
+ ]:
+  a.constraints.append((group,site,slot_anchor,0,'hg::ConstraintKind::SameOwner'))
  # Large icons: _buildLargeIconSized's SizedBox holds the artwork child and
  # the boxed width and height; its ClipRRect keeps the BorderRadius whose four
  # Radius fields share the resolved radius in the Radius x field.

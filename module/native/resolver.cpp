@@ -181,19 +181,33 @@ void Locator::scan_renamed(const Anchor&a,uint64_t begin,uint64_t end,std::vecto
   if(cost<=rename_budget)scored.emplace_back(cost,uint32_t(pc));
  }
 }
-void Locator::append_helpers(const char*name,std::vector<Symbol>&functions) const{
+static void append_class_helpers(const ElfImage&image,const char*name,std::vector<Symbol>&functions){
  std::set<uint64_t>seen;for(const auto&s:functions)seen.insert(s.value);
  std::string owner=name;size_t dot=owner.find_last_of('.');std::string prefix=dot==std::string::npos?owner+".":owner.substr(0,dot+1);
  for(unsigned depth=0;depth<2;depth++){
   auto previous=functions;size_t added=0;
-  for(const auto&entry:previous)for(uint64_t pc=entry.value,end=image_.symbol_end(entry);pc+4<=end;pc+=4){
-   uint32_t w=image_.word(pc);if((w&0xfc000000)!=0x94000000)continue;uint64_t target=branch_target(w,pc);
+  for(const auto&entry:previous)for(uint64_t pc=entry.value,end=image.symbol_end(entry);pc+4<=end;pc+=4){
+   uint32_t w=image.word(pc);if((w&0xfc000000)!=0x94000000)continue;uint64_t target=branch_target(w,pc);
    if(seen.count(target))continue;
-   const auto&all=image_.symbols();auto candidate=std::lower_bound(all.begin(),all.end(),target,[](const Symbol&s,uint64_t address){return s.value<address;});
+   const auto&all=image.symbols();auto candidate=std::lower_bound(all.begin(),all.end(),target,[](const Symbol&s,uint64_t address){return s.value<address;});
    for(;candidate!=all.end()&&candidate->value==target;++candidate)if(candidate->name.compare(0,prefix.size(),prefix)==0){functions.push_back(*candidate);seen.insert(target);added++;break;}
   }
   if(!added||functions.size()>32)break;
  }
+}
+static void append_private_class_helpers(const ElfImage&image,const char*name,std::vector<Symbol>&functions){
+ if(!name||!strncmp(name,"_Z",2)||!strncmp(name,"_R",2)||name[0]=='@')return;
+ std::string owner=name;size_t dot=owner.find_last_of('.');
+ if(dot==std::string::npos||functions.size()>=64)return;
+ std::string prefix=owner.substr(0,dot+1)+"_";
+ std::set<uint64_t>seen;for(const auto&s:functions)seen.insert(s.value);
+ for(const auto&s:image.symbols())if(!s.name.compare(0,prefix.size(),prefix)&&!seen.count(s.value)){
+  functions.push_back(s);seen.insert(s.value);
+  if(functions.size()>=64)break;
+ }
+}
+void Locator::append_helpers(const char*name,std::vector<Symbol>&functions) const{
+ append_class_helpers(image_,name,functions);
 }
 bool Locator::matches_sequence(const Anchor&a,uint64_t start) const{
  if(!image_.at(start,size_t(a.count)*4)||!image_.executable(start,size_t(a.count)*4))return false;
@@ -217,10 +231,7 @@ uint32_t Locator::resolve(size_t index){
   for(const auto&symbol:image_.named(a.callee))destinations.insert(symbol.value);
   if(a.mode==Anchor::NamedCall&&destinations.empty())return 0;
   auto functions=image_.named(a.owner);size_t owner_count=functions.size();
-  if(a.follow_helpers)append_helpers(a.owner,functions);
-  for(size_t i=0;i<functions.size();i++){
-   if(i==owner_count&&!exact.empty())break;
-   const auto&owner=functions[i];
+  auto scan_owner=[&](const Symbol&owner){
    uint64_t end=image_.symbol_end(owner);
    for(uint64_t pc=owner.value;pc+4<=end;pc+=4){
     if(a.mode==Anchor::OperandSequence){
@@ -234,6 +245,16 @@ uint32_t Locator::resolve(size_t index){
     uint64_t result=pc+a.delta;
     if(result>=owner.value&&result+4<=end&&image_.executable(result,4))exact.push_back(uint32_t(result));
    }
+  };
+  if(a.follow_helpers)append_helpers(a.owner,functions);
+  for(size_t i=0;i<functions.size();i++){
+   if(i==owner_count&&!exact.empty())break;
+   scan_owner(functions[i]);
+  }
+  if(a.follow_helpers&&exact.empty()&&owner_count){
+   size_t before_private=functions.size();
+   append_private_class_helpers(image_,a.owner,functions);
+   for(size_t i=before_private;i<functions.size();i++)scan_owner(functions[i]);
   }
  }else if(a.mode==Anchor::SceneFloor||a.mode==Anchor::SceneCeil){
   uint64_t mark=scene_marks_[a.mode-Anchor::SceneFloor];
@@ -243,7 +264,12 @@ uint32_t Locator::resolve(size_t index){
   uint64_t pc=uint64_t(source)+a.delta,dest=a.mode==Anchor::BranchDestination?branch_target(image_.word(pc),pc):pc;
   if(dest>=uint64_t(a.before)*4){
    uint64_t start=dest-uint64_t(a.before)*4;
-   for(const auto&owner:image_.named(a.owner)){
+   auto owners=image_.named(a.owner);size_t owner_count=owners.size();
+   append_class_helpers(image_,a.owner,owners);
+   bool has_pc=false;
+   for(const auto&owner:owners)if(pc>=owner.value&&pc<image_.symbol_end(owner)){has_pc=true;break;}
+   if(!has_pc&&owner_count)append_private_class_helpers(image_,a.owner,owners);
+   for(const auto&owner:owners){
     uint64_t end=image_.symbol_end(owner);
     if(pc>=owner.value&&pc<end&&start>=owner.value&&start+size_t(a.count)*4<=end&&matches_sequence(a,start))exact.push_back(uint32_t(dest));
    }
@@ -251,16 +277,27 @@ uint32_t Locator::resolve(size_t index){
  }else if(a.mode==5){
   uint32_t marker=resolve(size_t(a.dependency));if(!marker)return 0;std::set<uint64_t>destinations;
   for(const auto&s:image_.named(a.callee))destinations.insert(s.value);
-  auto owners=image_.named(a.owner);
-  for(const auto&owner:owners){
-   uint64_t end=image_.symbol_end(owner);if(marker<owner.value||marker>=end)continue;
+  auto owners=image_.named(a.owner);bool had_owner=!owners.empty();
+  append_class_helpers(image_,a.owner,owners);
+  auto find_owner=[&](size_t begin)->const Symbol*{
+   for(size_t i=begin;i<owners.size();i++)if(marker>=owners[i].value&&marker<image_.symbol_end(owners[i]))return &owners[i];
+   return nullptr;
+  };
+  const Symbol*containing=find_owner(0);
+  if(!containing&&had_owner){
+   size_t before_private=owners.size();
+   append_private_class_helpers(image_,a.owner,owners);
+   containing=find_owner(before_private);
+  }
+  if(containing){
+   uint64_t end=image_.symbol_end(*containing);
    for(uint64_t pc=marker;pc+4<=end;pc+=4){uint32_t word=image_.word(pc);
     if((word&0xfc000000)==0x94000000&&destinations.count(branch_target(word,pc))){
      uint64_t result=pc+a.delta;if((image_.word(result)&a.masks[a.before])==(a.values[a.before]&a.masks[a.before]))exact.push_back(uint32_t(result));break;
     }
    }
   }
-  if(owners.empty()||destinations.empty())for(uint64_t pc=marker,end=marker+0x200;pc+4<=end&&image_.executable(pc,4);pc+=4){
+  if(!had_owner||destinations.empty())for(uint64_t pc=marker,end=marker+0x200;pc+4<=end&&image_.executable(pc,4);pc+=4){
    uint32_t word=image_.word(pc);if((word&0xfc000000)!=0x94000000||!image_.executable(branch_target(word,pc),4))continue;
    uint64_t result=pc+a.delta;if((image_.word(result)&a.masks[a.before])==(a.values[a.before]&a.masks[a.before]))scan(a,result>=uint64_t(a.before)*4?result-uint64_t(a.before)*4:0,result+uint64_t(a.count-a.before)*4,exact,elastic);
   }
@@ -300,6 +337,11 @@ uint32_t Locator::resolve(size_t index){
   uint64_t qualified=0;if(a.qualifier>=0){uint32_t pc=resolve(size_t(a.qualifier));if(!pc)return 0;qualified=branch_target(image_.word(pc),pc);}
   auto functions=image_.named(a.owner,a.free_renaming);const size_t owner_count=functions.size();single_owner=owner_count==1&&!qualified;append_helpers(a.owner,functions);
   for(const auto&s:functions)if(!qualified||s.value==qualified)scan(a,s.value,image_.symbol_end(s),exact,elastic);
+  if(exact.empty()&&elastic.empty()&&!qualified&&owner_count){
+   size_t before_private=functions.size();
+   append_private_class_helpers(image_,a.owner,functions);
+   for(size_t k=before_private;k<functions.size();k++)scan(a,functions[k].value,image_.symbol_end(functions[k]),exact,elastic);
+  }
   if(functions.empty())for(const auto&segment:image_.segments())if(segment.p_flags&PF_X)scan(a,segment.p_vaddr,segment.p_vaddr+segment.p_filesz,exact,elastic);
   // A rebuilt function keeps its data flow while register allocation and
   // nearby code change. Accept only a unique best renamed window that is
@@ -666,48 +708,135 @@ static bool plan_widget_layout_density(const ElfImage&image,uintptr_t live,std::
 // Discover the cache guard from the current control flow, including its
 // cached-image flag, so both hits and misses use the existing live capture.
 static bool prefer_live_boundary(const ElfImage&image,uintptr_t live,const char*name,std::vector<Patch>&patches,std::string&diagnostic){
- auto owners=image.named(name),captures=image.named("RenderRepaintBoundary.toImage");
- if(owners.size()!=1||captures.empty())return false;
- const auto&owner=owners.front();uint64_t end=image.symbol_end(owner);std::vector<uint64_t>calls;
- for(uint64_t pc=owner.value;pc+4<=end;pc+=4)if((image.word(pc)&0xfc000000)==0x94000000){
-  uint64_t target=branch_target(image.word(pc),pc);for(const auto&s:captures)if(target==s.value)calls.push_back(pc);
- }
- if(calls.empty())return false;std::vector<std::pair<uint64_t,uint64_t>>guards;
- for(uint64_t capture:calls){
- for(uint64_t pc=std::max(owner.value,capture>128?capture-128:0);pc+4<capture;pc+=4){
-  uint32_t branch=image.word(pc);if((branch&0xff00001f)!=0x54000001||image.word(pc-4)!=0x6b16001f)continue;
-  uint64_t target=branch_target(branch,pc);if(target<=capture||target>=end)continue;
-  for(uint64_t at=std::max(owner.value,pc-32);at+8<=pc;at+=4){
-   uint32_t select=image.word(at),store=image.word(at+4);
-   if((select&0xffe00c00)!=0x9a800000||((select>>12)&15)!=1)continue;
-   unsigned result=select&31,yes=(select>>5)&31,no=(select>>16)&31;
-   bool stored=(store&0xffe00c00)==0xf8000000&&(store&31)==result&&((store>>5)&31)==29;
-   if(!stored&&(store&0xff800000)==0x92800000){
-    uint32_t indexed=image.word(at+8);bool decoded=false;int64_t offset=instruction_immediate(store,&decoded);
-    stored=decoded&&offset<0&&offset>=-65536&&(indexed&0xffe0fc00)==0xf8206800&&(indexed&31)==result&&((indexed>>5)&31)==29&&((indexed>>16)&31)==(store&31);
+ auto functions=image.named(name),captures=image.named("RenderRepaintBoundary.toImage");
+ auto caches=image.named("BigIconGetUtil.loadFlightImage");
+ if(functions.size()!=1||captures.empty())return false;
+ append_class_helpers(image,name,functions);
+ std::vector<uint64_t>calls;
+ std::vector<std::pair<uint64_t,uint64_t>>guards;
+ bool has_cache=false;
+ auto scan_range=[&](size_t begin,size_t finish){
+  for(size_t i=begin;i<finish;i++){
+   const auto&fn=functions[i];uint64_t end=image.symbol_end(fn);
+   std::vector<uint64_t>fn_calls;
+   for(uint64_t pc=fn.value;pc+4<=end;pc+=4)if((image.word(pc)&0xfc000000)==0x94000000){
+    uint64_t target=branch_target(image.word(pc),pc);
+    for(const auto&s:captures)if(target==s.value){fn_calls.push_back(pc);calls.push_back(pc);break;}
+    for(const auto&s:caches)if(target==s.value){has_cache=true;break;}
    }
-   if(!stored)continue;
-   bool true_value=false,false_value=false;
-   for(uint64_t before=std::max(owner.value,at-16);before<at;before+=4){uint32_t add=image.word(before);
-    if((add&0xffc003e0)!=0x910002c0)continue;
-    unsigned reg=add&31,immediate=(add>>10)&4095;
-    true_value|=reg==yes&&immediate==0x20;false_value|=reg==no&&immediate==0x30;
+   for(uint64_t capture:fn_calls){
+    for(uint64_t pc=std::max(fn.value+4,capture>128?capture-128:0);pc+4<capture;pc+=4){
+     uint32_t branch=image.word(pc);if((branch&0xff00001f)!=0x54000001||image.word(pc-4)!=0x6b16001f)continue;
+     uint64_t target=branch_target(branch,pc);if(target<=capture||target>=end)continue;
+     for(uint64_t at=std::max(fn.value,pc>32?pc-32:0);at+8<=pc;at+=4){
+      uint32_t select=image.word(at),store=image.word(at+4);
+      if((select&0xffe00c00)!=0x9a800000||((select>>12)&15)!=1)continue;
+      unsigned result=select&31,yes=(select>>5)&31,no=(select>>16)&31;
+      bool stored=(store&0xffe00c00)==0xf8000000&&(store&31)==result&&((store>>5)&31)==29;
+      if(!stored&&(store&0xff800000)==0x92800000){
+       uint32_t indexed=image.word(at+8);bool decoded=false;int64_t offset=instruction_immediate(store,&decoded);
+       stored=decoded&&offset<0&&offset>=-65536&&(indexed&0xffe0fc00)==0xf8206800&&(indexed&31)==result&&((indexed>>5)&31)==29&&((indexed>>16)&31)==(store&31);
+      }
+      if(!stored)continue;
+      bool true_value=false,false_value=false;
+      for(uint64_t before=std::max(fn.value,at>16?at-16:0);before<at;before+=4){uint32_t add=image.word(before);
+       if((add&0xffc003e0)!=0x910002c0)continue;
+       unsigned reg=add&31,immediate=(add>>10)&4095;
+       true_value|=reg==yes&&immediate==0x20;false_value|=reg==no&&immediate==0x30;
+      }
+      if(true_value&&false_value)guards.emplace_back(at,pc);
+     }
+    }
    }
-   if(true_value&&false_value)guards.emplace_back(at,pc);
   }
+ };
+ scan_range(0,functions.size());
+ if(guards.empty()&&!has_cache){
+  size_t before_private=functions.size();
+  append_private_class_helpers(image,name,functions);
+  scan_range(before_private,functions.size());
  }
- }
- if(guards.empty()){
-  // An unused helper elsewhere in the ELF does not imply a cache here.
-  for(const auto&cache:image.named("BigIconGetUtil.loadFlightImage"))for(uint64_t pc=owner.value;pc+4<=end;pc+=4)
-   if((image.word(pc)&0xfc000000)==0x94000000&&branch_target(image.word(pc),pc)==cache.value)return false;
-  return true;
- }
+ if(calls.empty())return false;
+ if(guards.empty())return !has_cache;
  if(guards.size()!=1)return false;
  auto add=[&](uint64_t pc,uint32_t replacement){Patch patch{};patch.address=live+pc;patch.size=4;patch.group=2;memcpy(patch.original,image.at(pc,4),4);memcpy(patch.bytes,&replacement,4);patches.push_back(patch);};
  uint32_t select=image.word(guards.front().first);unsigned no=(select>>16)&31;
  add(guards.front().first,0xaa0003e0|(no<<16)|(select&31));add(guards.front().second,0xd503201f);
  diagnostic+=std::string(name)+": current boundary selected over flight bitmap cache; ";return true;
+}
+
+static bool decode_fp_access_at(const ElfImage&image,uint64_t pc,bool store,int expected_reg,unsigned&reg_out,int64_t&slot_out,uint64_t&len_out){
+ if(!image.at(pc,4)||!image.executable(pc,4))return false;
+ uint32_t w=image.word(pc);
+ uint32_t near_op=store?0xf80003a0u:0xf84003a0u;
+ uint32_t far_op=store?0xf8316ba0u:0xf8716ba0u;
+ int64_t slot=0;unsigned reg=32;uint64_t len=0;
+ if((w&0xffe00fe0)==near_op){
+  bool decoded=false;slot=instruction_immediate(w,&decoded);
+  if(!decoded||slot>-8||slot<-256||(slot%8)!=0)return false;
+  reg=w&31;len=4;
+ }else if(image.at(pc,8)&&image.executable(pc,8)&&(w&0xffe0001f)==0x92800011){
+  uint32_t w1=image.word(pc+4);
+  if((w1&0xffffffe0)!=far_op)return false;
+  bool decoded=false;slot=instruction_immediate(w,&decoded);
+  if(!decoded||slot>-8||slot<-65536||(slot%8)!=0)return false;
+  reg=w1&31;len=8;
+ }else return false;
+ if(expected_reg>=0?reg!=unsigned(expected_reg):reg>=29)return false;
+ reg_out=reg;slot_out=slot;len_out=len;return true;
+}
+static bool decode_fp_load_at(const ElfImage&image,uint64_t pc,int expected_reg,unsigned&reg_out,int64_t&slot_out,uint64_t&len_out){
+ return decode_fp_access_at(image,pc,false,expected_reg,reg_out,slot_out,len_out);
+}
+static bool decode_fp_store_at(const ElfImage&image,uint64_t pc,int expected_reg,unsigned&reg_out,int64_t&slot_out,uint64_t&len_out){
+ return decode_fp_access_at(image,pc,true,expected_reg,reg_out,slot_out,len_out);
+}
+static bool decode_fp_load_before(const ElfImage&image,uint64_t end_pc,int expected_reg,unsigned&reg_out,int64_t&slot_out,uint64_t&start_out){
+ uint64_t len=0;
+ if(end_pc>=4&&decode_fp_load_at(image,end_pc-4,expected_reg,reg_out,slot_out,len)&&len==4){start_out=end_pc-4;return true;}
+ if(end_pc>=8&&decode_fp_load_at(image,end_pc-8,expected_reg,reg_out,slot_out,len)&&len==8){start_out=end_pc-8;return true;}
+ return false;
+}
+static bool decode_frame_slot_anchor(const ElfImage&image,uint64_t pc,int64_t&slot){
+ unsigned reg=0;uint64_t len=0;
+ if(decode_fp_store_at(image,pc,-1,reg,slot,len)||decode_fp_load_at(image,pc,-1,reg,slot,len))return true;
+ if(!image.at(pc,4)||!image.executable(pc,4)||(image.word(pc)&0xfc000000)!=0x94000000)return false;
+ // Subform 2a: heroTag load immediately before ldur w1,[xReg,#7]; add x1,x1,x28,lsl #32; bl getByHeroTagPackageName.
+ if(pc>=12&&image.at(pc-12,12)&&image.executable(pc-12,12)&&
+    image.word(pc-4)==0x8b1c8021&&(image.word(pc-8)&0xfffffc1f)==0xb8407001){
+  unsigned src=(image.word(pc-8)>>5)&31;uint64_t start=0;
+  if(src<29&&decode_fp_load_before(image,pc-8,int(src),reg,slot,start))return true;
+ }
+ // Subform 2b: return-value spill after bl ShortcutIconGetxController.get.
+ uint32_t value_regs=1u<<0;
+ uint64_t q=pc+4;
+ for(unsigned step=0;step<8&&value_regs;step++){
+  if(!image.at(q,4)||!image.executable(q,4))break;
+  uint32_t w=image.word(q);
+  if((w&0xfc000000)==0x94000000||(w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000||
+     (w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000||(w&0xfe1ffc1f)==0xd61f0000||
+     (w&0xfffffc1f)==0xd63f0000)break;
+  if(decode_fp_store_at(image,q,-1,reg,slot,len)){
+   if(value_regs&(1u<<reg))return true;
+   if(len==8)value_regs&=~(1u<<17);
+   q+=len;continue;
+  }
+  if((w&0xffe0ffe0)==0xaa0003e0){
+   unsigned dst=w&31,src=(w>>16)&31;
+   if(dst<31){
+    if(src<31&&(value_regs&(1u<<src)))value_regs|=1u<<dst;
+    else value_regs&=~(1u<<dst);
+   }
+   q+=4;continue;
+  }
+  Roles r=roles(w);if(!r.known)break;
+  for(unsigned i=0;i<r.writes;i++)if(r.write[i].bank==0){
+   unsigned wreg=(w>>r.write[i].shift)&31;
+   if(wreg<31)value_regs&=~(1u<<wreg);
+  }
+  q+=4;
+ }
+ return false;
 }
 
 // A return needs the current boundary, even when the existing SF layers have
@@ -719,59 +848,91 @@ static bool recapture_return_boundary(const ElfImage&image,uintptr_t live,std::v
  auto precreate=image.named("SfWindowAnimImplementor._tryReusePreCreated");
  auto log=image.named("_LoggerImpl.i");
  if(owners.size()!=1||reparent.size()!=1||release.size()!=1||precreate.size()!=1||log.size()!=1)return false;
- const auto&owner=owners.front();uint64_t end=image.symbol_end(owner);
+ append_class_helpers(image,"SfWindowAnimImplementor.prepareIconLayers",owners);
+ bool ambiguous=false;
+ auto find_owner=[&](size_t begin)->const Symbol*{
+  const Symbol*found=nullptr;
+  for(size_t i=begin;i<owners.size();i++){
+   const auto&fn=owners[i];
+   if(direct_calls(image,fn,reparent.front().value).size()==1&&
+      direct_calls(image,fn,precreate.front().value).size()==1){
+    if(found){ambiguous=true;return nullptr;}
+    found=&fn;
+   }
+  }
+  return found;
+ };
+ const Symbol*matched=find_owner(0);
+ if(!matched&&!ambiguous){
+  size_t before_private=owners.size();
+  append_private_class_helpers(image,"SfWindowAnimImplementor.prepareIconLayers",owners);
+  matched=find_owner(before_private);
+ }
+ if(!matched||ambiguous)return false;
+ const auto&owner=*matched;uint64_t end=image.symbol_end(owner);
  auto reparent_calls=direct_calls(image,owner,reparent.front().value);
  auto precreate_calls=direct_calls(image,owner,precreate.front().value);
- if(reparent_calls.size()!=1||precreate_calls.size()!=1)return false;
  uint64_t reuse=reparent_calls.front(),pre=precreate_calls.front();
  if(reuse+24>=pre||pre+36>=end)return false;
 
- auto receiver_load=[&](uint64_t pc){
-  return (image.word(pc)&0xff80001f)==0x92800011&&image.word(pc+4)==0xf8716ba1;
- };
  auto is_true_branch=[&](uint64_t pc){return (image.word(pc)&0xfff8001f)==0x37200000;};
  // Reparent is followed by the iterator loop, then the early-return block.
- if((image.word(reuse+12)&0xfc000000)!=0x14000000||
-    branch_target(image.word(reuse+12),reuse+12)>=reuse)return false;
- uint64_t release_start=0,guard=0;
+ unsigned reg=0;int64_t slot=0;uint64_t len=0;
+ if(!decode_fp_load_at(image,reuse+4,2,reg,slot,len)||
+    (image.word(reuse+4+len)&0xfc000000)!=0x14000000||
+    branch_target(image.word(reuse+4+len),reuse+4+len)>=reuse)return false;
+
+ uint64_t release_start=0,guard=0,guard_load_start=0,guard_load_len=0;
+ int64_t receiver_slot=0;
  for(uint64_t call:direct_calls(image,owner,release.front().value)){
-  if(call<=reuse||call+8>=pre||!receiver_load(call-8))continue;
+  uint64_t r_start=0;int64_t r_slot=0;
+  if(call<=reuse||call+8>=pre||!decode_fp_load_before(image,call,1,reg,r_slot,r_start))continue;
   for(uint64_t pc=call+4;pc<pre;pc+=4){
-   if(!is_true_branch(pc)||!receiver_load(pc+4))continue;
+   if(!is_true_branch(pc))continue;
    uint64_t next=branch_target(image.word(pc),pc);
-   if(next<=pre||next>=end||pc+20!=pre)continue;
+   if(next<=pre||next>=end)continue;
+   int64_t s1=0,s2=0;uint64_t l1=0,l2=0;
+   if(!decode_fp_load_at(image,pc+4,1,reg,s1,l1)||s1!=r_slot||
+      !decode_fp_load_at(image,pc+4+l1,2,reg,s2,l2)||pc+4+l1+l2!=pre)continue;
+   uint64_t g_start=0;int64_t open_slot=0;
+   if(!decode_fp_load_before(image,pc,0,reg,open_slot,g_start))continue;
    if(release_start)return false;
-   release_start=call-8;guard=pc;
+   release_start=r_start;receiver_slot=r_slot;guard=pc;
+   guard_load_start=g_start;guard_load_len=pc-g_start;
   }
  }
- if(!release_start||(image.word(guard-8)&0xff80001f)!=0x92800011||image.word(guard-4)!=0xf8716ba0)return false;
+ if(!release_start||guard_load_len<4||guard_load_len>8)return false;
  uint64_t entry=0;
  for(uint64_t pc=owner.value;pc+12<reuse;pc+=4){
-  if(!is_true_branch(pc)||!receiver_load(pc+4)||image.word(pc+4)!=image.word(release_start)||
-     (image.word(pc+12)&0xff80001f)!=0x92800011||image.word(pc+16)!=0xf8716ba0)continue;
+  if(!is_true_branch(pc))continue;
   uint64_t exit=branch_target(image.word(pc),pc);
   if(exit<=reuse+16||exit+16>=release_start)continue;
+  int64_t s1=0,s2=0;uint64_t l1=0,l2=0;
+  if(!decode_fp_load_at(image,pc+4,1,reg,s1,l1)||s1!=receiver_slot||
+     !decode_fp_load_at(image,pc+4+l1,-1,reg,s2,l2)||s2==receiver_slot)continue;
   if(entry)return false;
   entry=pc+4;
  }
  if(!entry)return false;
  uint64_t resume=0;
  for(uint64_t pc:direct_calls(image,owner,log.front().value)){
-  if(pc<entry+16||pc+8>=reuse||image.word(pc+4)!=image.word(release_start)||
-     image.word(pc+8)!=0xf8716ba2)continue;
+  int64_t s2=0;uint64_t l2=0;
+  if(pc<entry+16||pc+8>=reuse||!decode_fp_load_at(image,pc+4,2,reg,s2,l2)||s2!=receiver_slot)continue;
   if(resume)return false;
   resume=pc+4;
  }
- if(!resume)return false;
+ size_t patch_words=size_t(guard_load_len/4)+2;
+ uint32_t code[4]{};
+ if(!resume||entry+patch_words*4>resume)return false;
  // Use the same opening flag as the press-cache guard. Only a closing
  // call leaves the reuse block. Opening resumes after its reuse log,
  // where the stock code reloads the receiver and runs the iterator.
- uint32_t code[]={image.word(guard-8),image.word(guard-4),0,0};
- if(!encode_relative(image.word(guard),entry+8,release_start,3,code[2])||
-    !encode_relative(0x14000000,entry+12,resume,1,code[3]))return false;
- Patch patch{};patch.address=live+entry;patch.size=sizeof(code);patch.group=2;
- memcpy(patch.original,image.at(entry,sizeof(code)),sizeof(code));
- memcpy(patch.bytes,code,sizeof(code));patches.push_back(patch);return true;
+ for(size_t i=0;i<guard_load_len/4;i++)code[i]=image.word(guard_load_start+i*4);
+ if(!encode_relative(image.word(guard),entry+guard_load_len,release_start,3,code[guard_load_len/4])||
+    !encode_relative(0x14000000,entry+guard_load_len+4,resume,1,code[guard_load_len/4+1]))return false;
+ Patch patch{};patch.address=live+entry;patch.size=uint32_t(patch_words*4);patch.group=2;
+ memcpy(patch.original,image.at(entry,patch.size),patch.size);
+ memcpy(patch.bytes,code,patch.size);patches.push_back(patch);return true;
 }
 
 static bool material_frame_info(const ElfImage&image){
@@ -996,24 +1157,36 @@ static bool plan_maml_repaint(const ElfImage&image,uintptr_t live,uintptr_t adap
  for(const char*name:{"SfAnimIconCapture._buildLayersFromIconInfo","SfWindowAnimImplementor.prepareIconLayers"}){
   auto functions=image.named(name);
   if(functions.size()!=1)return false;
-  const auto&function=functions.front();
-  auto controller_calls=direct_calls(image,function,controllers.front().value);
-  auto key_calls=direct_calls(image,function,element);
+  append_class_helpers(image,name,functions);
   size_t count=0;
-  for(uint64_t call:key_calls){
-   uint32_t load_model=image.word(call-24),load_key=image.word(call-8);
-   unsigned model_reg=(load_model>>5)&31;
-   if((model_reg!=0&&model_reg!=2)||(load_model&~0x3e0u)!=0xf8417001||
-      image.word(call-20)!=0xf100203f||(image.word(call-16)&0xff00001f)!=0x54000001||
-      (image.word(call-12)&0xffe0001f)!=0xd2800011||
-      load_key!=(0xb8716801|((model_reg^2u)<<5))||image.word(call-4)!=0x8b1c8021||
-      image.word(call+4)!=0x6b16001f||image.word(call+8)!=0x54000061||
-      image.word(call+20)!=0xaa0003e1||(image.word(call+24)&0xfc000000)!=0x94000000||
-      branch_target(image.word(call+24),call+24)!=render_objects.front().value||
-      std::none_of(controller_calls.begin(),controller_calls.end(),[&](uint64_t pc){return pc<call-24&&call-pc<=64;}))
-    continue;
-   if(!add_widget_branch(image,live,call-4,adapter+(model_reg?8:0),2,true,patches))return false;
-   count++;
+  auto scan_range=[&](size_t begin,size_t finish)->bool{
+   for(size_t i=begin;i<finish;i++){
+    const auto&function=functions[i];
+    auto controller_calls=direct_calls(image,function,controllers.front().value);
+    auto key_calls=direct_calls(image,function,element);
+    for(uint64_t call:key_calls){
+     uint32_t load_model=image.word(call-24),load_key=image.word(call-8);
+     unsigned model_reg=(load_model>>5)&31;
+     if((model_reg!=0&&model_reg!=2)||(load_model&~0x3e0u)!=0xf8417001||
+        image.word(call-20)!=0xf100203f||(image.word(call-16)&0xff00001f)!=0x54000001||
+        (image.word(call-12)&0xffe0001f)!=0xd2800011||
+        load_key!=(0xb8716801|((model_reg^2u)<<5))||image.word(call-4)!=0x8b1c8021||
+        image.word(call+4)!=0x6b16001f||image.word(call+8)!=0x54000061||
+        image.word(call+20)!=0xaa0003e1||(image.word(call+24)&0xfc000000)!=0x94000000||
+        branch_target(image.word(call+24),call+24)!=render_objects.front().value||
+        std::none_of(controller_calls.begin(),controller_calls.end(),[&](uint64_t pc){return pc<call-24&&call-pc<=64;}))
+      continue;
+     if(!add_widget_branch(image,live,call-4,adapter+(model_reg?8:0),2,true,patches))return false;
+     count++;
+    }
+   }
+   return true;
+  };
+  if(!scan_range(0,functions.size()))return false;
+  if(count==0){
+   size_t before_private=functions.size();
+   append_private_class_helpers(image,name,functions);
+   if(!scan_range(before_private,functions.size()))return false;
   }
   if(count!=1)return false;
  }
@@ -1135,12 +1308,24 @@ static bool plan_icon_retake(const ElfImage&image,uintptr_t live,uintptr_t adapt
  }
  // The capture reads controller.captureKey before GlobalKey._currentElement.
  uint32_t capture_key=0;unsigned captures=0;
- auto controller_calls=direct_calls(image,capture.front(),controllers.front().value);
- for(uint64_t call:direct_calls(image,capture.front(),elements.front().value)){
-  uint32_t value=image.word(call-12),read=image.word(call-8);
-  if((value&0xffe0001f)!=0xd2800011||(read&0xfffffc1f)!=0xb8716801||image.word(call-4)!=0x8b1c8021||
-     std::none_of(controller_calls.begin(),controller_calls.end(),[&](uint64_t pc){return pc<call&&call-pc<=64;}))continue;
-  capture_key=uint32_t(instruction_immediate(value));captures++;
+ append_class_helpers(image,"SfAnimIconCapture._buildLayersFromIconInfo",capture);
+ auto scan_captures=[&](size_t begin,size_t finish){
+  for(size_t i=begin;i<finish;i++){
+   const auto&fn=capture[i];
+   auto controller_calls=direct_calls(image,fn,controllers.front().value);
+   for(uint64_t call:direct_calls(image,fn,elements.front().value)){
+    uint32_t value=image.word(call-12),read=image.word(call-8);
+    if((value&0xffe0001f)!=0xd2800011||(read&0xfffffc1f)!=0xb8716801||image.word(call-4)!=0x8b1c8021||
+       std::none_of(controller_calls.begin(),controller_calls.end(),[&](uint64_t pc){return pc<call&&call-pc<=64;}))continue;
+    capture_key=uint32_t(instruction_immediate(value));captures++;
+   }
+  }
+ };
+ scan_captures(0,capture.size());
+ if(captures==0){
+  size_t before_private=capture.size();
+  append_private_class_helpers(image,"SfAnimIconCapture._buildLayersFromIconInfo",capture);
+  scan_captures(before_private,capture.size());
  }
  // StatelessElement.build calls widget.build through the dispatch table.
  uint32_t selector=0;unsigned dispatches=0;
@@ -1304,6 +1489,13 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
    else {ready&=~c.group;out.diagnostic+="engine virtual-call slot unresolved; ";}
    continue;
   }
+  if(c.kind==ConstraintKind::SameOwner){
+   uint32_t right=c.right>=0?out.addresses[size_t(c.right)]:0;
+   uint64_t lo=left?image.owner_entry(left):0,ro=right?image.owner_entry(right):0;
+   valid=lo&&lo==ro;
+   if(!valid){ready&=~c.group;out.diagnostic+="Dart frame-slot owner mismatch; ";}
+   continue;
+  }
   if(c.right<0){bool decoded=false;int64_t value=instruction_immediate(image.word(left),&decoded);valid=left&&decoded&&(c.kind==ConstraintKind::Minimum?value>=c.delta:value==c.delta);}
   else {uint32_t right=out.addresses[size_t(c.right)];valid=left&&right&&int64_t(left)-int64_t(right)==c.delta;}
   if(!valid){ready&=~c.group;out.diagnostic+=c.kind==ConstraintKind::Minimum?"Dart frame is smaller than the adapter ABI requires; ":c.right<0?"Dart object/frame layout constraint failed; ":"Dart allocation return-PC constraint failed; ";}
@@ -1344,6 +1536,10 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
      ok=(original&0xffffffe0)==0x36000040&&reg<29; // tbz wReg,#0,store
      word=0x92800020|reg; // Dart Smi(-1), the default white ARGB
     }
+   }else if(r.kind==11){
+    int64_t slot=0;
+    ok=(r.original&0xffe00000)==0x92800000&&decode_frame_slot_anchor(image,dest-live,slot);
+    if(ok)word=(r.original&0xffe0001f)|((uint32_t(~slot)&0xffffu)<<5);
    }
    else ok=encode_relative(r.original,address+r.offset,dest,r.kind,word);
    if(!ok){char detail[192];snprintf(detail,sizeof(detail),"relocation source=%x+%x kind=%u pc=%llx destination=%llx; ",unit.source,r.offset,r.kind,(unsigned long long)(address+r.offset),(unsigned long long)dest);out.diagnostic+=detail;}

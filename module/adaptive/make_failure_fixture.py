@@ -92,6 +92,61 @@ elif mode=='preview-frame-grown':
  # read only its argument slots.
  at=offset(0x155ff0c);word=struct.unpack_from('<I',raw,at)[0];assert word==0xd101a1ef
  struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x78<<10))
+elif mode in ('sf-helper-split','sf-near-return','sf-owner-mismatch'):
+ def split_debug_symbol(old_name,split_va,new_name):
+  debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
+  shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
+  old_bytes=old_name.encode()+b'\0';new_bytes=new_name.encode()+b'\0'
+  for i in range(shnum):
+   at=shoff+i*64;s=struct.unpack_from('<IIQQQQIIQQ',inner,at)
+   if s[1]!=2:continue
+   str_sh=struct.unpack_from('<IIQQQQIIQQ',inner,shoff+s[6]*64)
+   strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
+   symtab=bytearray(inner[s[4]:s[4]+s[5]])
+   hits=[]
+   for n in range(0,len(symtab),24):
+    st_name,st_info,st_other,st_shndx,st_value,st_size=struct.unpack_from('<IBBHQQ',symtab,n)
+    end=strtab.index(0,st_name)
+    if bytes(strtab[st_name:end+1])==old_bytes:hits.append((n,st_info,st_other,st_shndx,st_value,st_size))
+   assert len(hits)==1,(old_name,hits)
+   n,st_info,st_other,st_shndx,st_value,st_size=hits[0]
+   assert st_value<split_va<st_value+st_size
+   struct.pack_into('<Q',symtab,n+16,split_va-st_value)
+   symtab.extend(struct.pack('<IBBHQQ',len(strtab),(st_info&0xf)|0x10,st_other,st_shndx,split_va,st_value+st_size-split_va))
+   strtab.extend(new_bytes)
+   sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
+   str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)
+   struct.pack_into('<QQ',inner,at+24,sym_off,len(symtab))
+   struct.pack_into('<QQ',inner,shoff+s[6]*64+24,str_off,len(strtab))
+   break
+  compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+  outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
+ def patch_words(edits):
+  for pc,expected,replacement in edits:
+   at=offset(pc);word=struct.unpack_from('<I',raw,at)[0];assert word==expected,(hex(pc),hex(word),hex(expected))
+   struct.pack_into('<I',raw,at,replacement)
+ if mode=='sf-helper-split':
+  split_debug_symbol('SfWindowAnimImplementor.prepareIconLayers',0x1c89b70,'SfWindowAnimImplementor._extractedCaptureHelper')
+  patch_words([
+   (0x1c89c2c,0x928024f1,0x928025f1),
+   (0x1c8a2b0,0x928025f1,0x928022f1),
+   (0x1b482b4,0xf81e83a2,0xf81e03a2),
+   (0x155ff60,0xf81c03a4,0xf81b83a4),
+  ])
+ elif mode=='sf-near-return':
+  patch_words([
+   (0x1c897a0,0x928029f1,0xf85d03a2),(0x1c897a4,0xf8716ba2,0x17ffffdb),(0x1c897a8,0x17ffffda,0xd503201f),
+   (0x1c899f0,0x928022f1,0xd503201f),(0x1c899f4,0xf8716ba1,0xf85f03a1),
+   (0x1c899fc,0x928023f1,0xf85e83a0),(0x1c89a00,0xf8716ba0,0x372001c0),
+   (0x1c89a04,0x372001a0,0xf85f03a1),(0x1c89a08,0x928022f1,0xf85e03a2),(0x1c89a0c,0xf8716ba1,0x940005e7),
+   (0x1c89a10,0x928024f1,0xd503201f),(0x1c89a14,0xf8716ba2,0xd503201f),(0x1c89a18,0x940005e4,0xd503201f),
+   (0x1c89658,0x928022f1,0xf85f03a1),(0x1c8965c,0xf8716ba1,0xf85d03a3),
+   (0x1c89660,0x928025f1,0xd503201f),(0x1c89664,0xf8716ba0,0xd503201f),
+   (0x1c896d8,0x928022f1,0xf85f03a2),(0x1c896dc,0xf8716ba2,0xd503201f),
+   (0x1c8a2b0,0x928025f1,0xd503201f),(0x1c8a2b4,0xf8716ba2,0xf85d03a5),(0x1c8a2b8,0xb8407041,0xb84070a1),
+  ])
+ else:
+  split_debug_symbol('SfWindowAnimImplementor.prepareIconLayers',0x1c8a100,'SfWindowAnimImplementor._splitMamlLookup')
 elif mode=='maml-rebuilt-prologue':
  # A rebuilt library: Rust v0 crate hashes change, and the argument moves
  # after parse_dom's frame setup are outlined into a helper, which shifts the

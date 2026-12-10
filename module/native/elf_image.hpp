@@ -12,6 +12,7 @@ class ElfImage {
   const uint8_t *at(uint64_t address,size_t size) const;
   std::vector<Symbol> named(const char *name,bool allow_cpp_path=false) const;
   uint64_t symbol_end(const Symbol &symbol) const;
+  uint64_t owner_entry(uint64_t address) const;
   const std::vector<Symbol> &symbols()const{return symbols_;}
   const std::vector<Elf64_Phdr> &segments()const{return segments_;}
   bool executable(uint64_t address,size_t size)const;

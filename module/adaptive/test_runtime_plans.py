@@ -65,7 +65,7 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
   assert u.reg_read(regs[15])==0x2f0000
   if not taken:assert u.reg_read(regs[16])==0
  print('PASS icon GlobalKey bridges replay the parent spill and class-range branch:',Path(planpath).name,flush=True)
- if Path(planpath).stem not in ('reference','future'):continue
+ if Path(planpath).stem not in ('reference','future','sf-helper-split','sf-near-return') and p['ready']!=1015:continue
  detector,size,_=target.names['SceneTransitionDetector.detectSceneTransition'][0]
  sender=target.names['SceneAnimationSignalManager.sendSignal'][0][0]
  gateway=address(symbols['material_scene_signal'])
@@ -97,26 +97,35 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
  print('PASS workspace scroll bridge observes both bools at the original Dart call:',Path(planpath).name,flush=True)
  # The opening flag still reaches the stock reparent loop and keeps the
  # original press-cache guard. Closing runs the stock release path.
- prepare,size,_=target.names['SfWindowAnimImplementor.prepareIconLayers'][0]
+ def find_class_helpers(symbol_name):
+  fns=list(target.names[symbol_name]);seen={s[0]for s in fns}
+  prefix=symbol_name.rsplit('.',1)[0]+'._'
+  for s in target.symbols:
+   if s[2].startswith(prefix)and s[0]not in seen:fns.append(s);seen.add(s[0])
+  return fns
+ def word(pc):return struct.unpack('<I',target.read(pc,4))[0]
+ def calls_to(fn_start,fn_size,callee):
+  return [pc for pc in range(fn_start,fn_start+fn_size,4)if word(pc)&0xfc000000==0x94000000
+          and branch_target(word(pc),pc)==callee]
+ reparent=target.names['RustLibApiImpl.crateApiRecentsSfAnimAgentSfAnimAgentReparentIconToHome'][0][0]
  release=target.names['SfWindowAnimImplementor.releaseIconLayers'][0][0]
  precreate=target.names['SfWindowAnimImplementor._tryReusePreCreated'][0][0]
- reparent=target.names['RustLibApiImpl.crateApiRecentsSfAnimAgentSfAnimAgentReparentIconToHome'][0][0]
- def word(pc):return struct.unpack('<I',target.read(pc,4))[0]
- def calls_to(callee):
-  return [pc for pc in range(prepare,prepare+size,4) if word(pc)&0xfc000000==0x94000000
-          and branch_target(word(pc),pc)==callee]
- reuse,=calls_to(reparent)
- press,=calls_to(precreate)
- cleanup,=[pc for pc in calls_to(release) if reuse<pc<press]
- (entry,code),=[(at-base,struct.unpack('<4I',bytes.fromhex(raw))) for at,raw,group in p['patches']
-                if group==2 and len(raw)==32 and prepare<=at-base<reuse]
+ (prepare,size,_),=[(s,sz,n)for s,sz,n in find_class_helpers('SfWindowAnimImplementor.prepareIconLayers')
+                    if len(calls_to(s,sz,reparent))==1 and len(calls_to(s,sz,precreate))==1]
+ reuse,=calls_to(prepare,size,reparent)
+ press,=calls_to(prepare,size,precreate)
+ cleanup,=[pc for pc in calls_to(prepare,size,release) if reuse<pc<press]
+ (entry,raw),=[(at-base,raw)for at,raw,group in p['patches']
+                if group==2 and len(raw) in (24,32) and prepare<=at-base<reuse]
+ code=struct.unpack(f'<{len(raw)//8}I',bytes.fromhex(raw));load_words=len(code)-2
  assert entry<reuse and word(entry-4)&0xfff8001f==0x37200000
- guard=press-20
- assert code[:2]==(word(guard-8),word(guard-4))
- assert branch_target(code[2],entry+8)==cleanup-8
- resume=branch_target(code[3],entry+12)
- assert entry+16<resume<reuse
- for opening,destination in [(True,resume),(False,cleanup-8)]:
+ guard,=[pc for pc in range(cleanup+4,press,4)if word(pc)&0xfff8001f==0x37200000 and press<branch_target(word(pc),pc)<prepare+size]
+ release_start=cleanup-4 if word(cleanup-4)&0xffe00fe0==0xf84003a0 else cleanup-8
+ assert code[:load_words]==tuple(word(guard-4*load_words+4*i)for i in range(load_words))
+ assert branch_target(code[load_words],entry+4*load_words)==release_start
+ resume=branch_target(code[load_words+1],entry+4*(load_words+1))
+ assert entry+len(code)*4<=resume<reuse
+ for opening,destination in [(True,resume),(False,release_start)]:
   u=setup();q(u,u.reg_read(regs[29])+immediate(code[0]),nil+(0x20 if opening else 0x30))
   assert struct.unpack('<I',u.mem_read(base+guard,4))[0]==word(guard)
   u.emu_start(base+entry,base+destination,count=4)
@@ -159,7 +168,7 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
   prefix_offset=immediate(add)+immediate(load);q(u,0x300000+prefix_offset,prefix)
   # Leave every other frame slot null: the current compiler's exact source
   # slot must be replayed, including the shift between the two launchers.
-  for off in range(-0x200,-0x100,8):q(u,fp+off,nil)
+  for off in range(-0x200,0,8):q(u,fp+off,nil)
   hero_word=struct.unpack('<I',u.mem_read(address(symbols['source_tag_hero']),4))[0]
   q(u,fp+immediate(hero_word),hero)
   q(u,0x300000+((separator_load>>10)&4095)*8,separator)
@@ -192,11 +201,15 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
  if caches:
   cache=caches[0][0];capture=target.names['RenderRepaintBoundary.toImage'][0][0]
   for name in ['SfAnimIconCapture._buildLayersFromIconInfo','SfWindowAnimImplementor.prepareIconLayers']:
-   start,size,_=target.names[name][0];code=target.read(start,size);calls={}
-   for off in range(0,len(code),4):
-    word=struct.unpack_from('<I',code,off)[0]
-    if word&0xfc000000==0x94000000:calls.setdefault(branch_target(word,start+off),[]).append(start+off)
-   assert len(calls[cache])==1 and calls[capture]
+   fn_matches=[]
+   for start,size,_ in find_class_helpers(name):
+    calls={}
+    for off in range(0,size,4):
+     w_ins=word(start+off)
+     if w_ins&0xfc000000==0x94000000:calls.setdefault(branch_target(w_ins,start+off),[]).append(start+off)
+    if len(calls.get(cache,[]))==1 and calls.get(capture):fn_matches.append(calls)
+   assert len(fn_matches)==1,(name,len(fn_matches))
+   calls=fn_matches[0]
    live_capture=min(at for at in calls[capture] if at>calls[cache][0])
    for cached in [nil,heap+0x35001]:
     u=setup();boundary=heap+0x36001;fp=u.reg_read(regs[29])
@@ -207,6 +220,17 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
     assert u.reg_read(regs[1])==boundary
     assert any(qi(u,fp+off)==nil+0x30 for off in range(-1024,0,8))
   print('PASS current attached boundaries replace cached/static flight images on both animation paths:',Path(planpath).name,flush=True)
+ u=setup()
+ expected_context_slot=immediate(word(anchors[0x155ff60]))
+ relocated_slots={}
+ for sym in ('source_tag_hero','preview_context_width','preview_context_key','preview_capture_layers','preview_capture_window'):
+  ins=struct.unpack('<I',u.mem_read(address(symbols[sym]),4))[0]
+  assert (ins&0xffe0001f)==0x92800011,(sym,hex(ins))
+  slot=immediate(ins)
+  assert -65536<=slot<=-8 and slot%8==0,(sym,slot)
+  relocated_slots[sym]=slot
+ assert relocated_slots['preview_context_width']==expected_context_slot and relocated_slots['preview_context_key']==expected_context_slot,relocated_slots
+ print('PASS relocated frame slots decode negative 8-byte aligned offsets and match closure context:',Path(planpath).name,flush=True)
  u=setup();cfg=struct.unpack('<31I',u.mem_read(address(0x2003600),124))
  scene_layer,scene_bounds,scene_round,scene_view=struct.unpack('<4i',u.mem_read(address(0x2003600)+124,16))
  clip,opacity,rrect,color_filter=struct.unpack('<4I',u.mem_read(address(0x2003600)+140,16))
