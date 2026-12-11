@@ -26,29 +26,193 @@ final class WallpaperTilt implements SensorEventListener {
  private static final String TAG="HyperGlass";
  private static final String HOME="com.miui.home";
  static final Uri SETTINGS=Uri.parse("content://dev.hyperglass.lsposed.tilt/settings");
- static final float[] SHIFTS={0.015f,0.025f,0.035f}; // peak shift per level, fraction of the shorter side
+ static final float[] SHIFTS=State.SHIFTS; // peak shift per level, fraction of the shorter side
  private static final float OVERSCAN=1.1f;    // scale margin over the peak shift
- private static final float RANGE=0.35f;      // rotation (rad) that reaches the peak
- private static final float RECENTER=2f;      // reference attitude follow time (s)
- private static final float FOLLOW=0.08f;     // output smoothing (s)
- private static final float FADE=0.25f;       // enter / leave home, catch-up after a freeze (s)
- private static final long CATCH_UP_NS=400_000_000L;
- private static final long IDLE_NS=1_000_000_000L;
  private static final int PERIOD_US=16_667;
  private final XposedInterface xposed;
  private final Field target,service,tokens,display,isWallpaper,globalLock,context;
  private final Method owner,parentFrame,tokenUpdate,rotation,displayId,windowDisplay,keyguardLocked;
- private Method inTransition;private Field transitions;
+ private Method inTransition,isCollecting;private Field transitions;
  private final Field lastHScale,lastVScale,lastPosition;private final Method updateScale,schedule;
+ private Field portraitX,portraitY,portraitScale;
  private final Set<Object> windows=Collections.newSetFromMap(new WeakHashMap<>());
- private Object miuiAnimation;private Method miuiAnimating;private boolean pendingRefresh,wasMoving;private long frozenUntil;
+ private Object miuiAnimation;private Method miuiAnimating;
+ private final State state=new State();
  private volatile Object controller;
- private volatile float outX,outY,over=1f; // over: share of the overscan in effect
  private volatile boolean stopped; // an unexpected error turns every hook into a pass-through
  private volatile float lastShortSide=1080f;
  private volatile boolean enabled=true;private volatile float shift=SHIFTS[1];private boolean settingsFailed;
  private Handler handler;private SensorManager sensors;private Sensor sensor;private boolean listening;
- private float[] reference;private long lastNs,idleSince;private float x,y,amount,pushedX,pushedY,pushedAmount,pushedOver=1f;
+ /* Pure tilt state machine. Leaving Home for an app holds the last desktop
+  * offset instead of recentering in the background so the launcher's cached
+  * return-snapshot backdrop matches the live wallpaper on landing. Transitions,
+  * HyperOS zoom animations and a short settle tail freeze the offset while
+  * tracking the current device attitude, then thaw seamlessly from the held
+  * bias without snapping toward the gesture motion. */
+ static final class State {
+  static final float[] SHIFTS={0.015f,0.025f,0.035f};
+  static final float RANGE=0.35f;      // rotation (rad) that reaches the peak
+  static final float RECENTER=2f;      // reference attitude and held-offset follow time (s)
+  static final float FOLLOW=0.08f;     // output smoothing (s)
+  static final float FADE=0.25f;       // unlock / enable fade-in (s)
+  static final long SETTLE_NS=250_000_000L;    // post-transition hold covering launcher handoff tail
+  static final long IDLE_NS=1_000_000_000L;
+  static final int ACTION_NONE=0,ACTION_REASSERT=1,ACTION_UPDATE=2,ACTION_UNREGISTER=4;
+  float[] reference;
+  long lastNs,idleSince,thawAtNs;
+  float x,y,biasX,biasY,amount,pushedX,pushedY,pushedOver=1f;
+  int lastRotation=-1;
+  boolean wasHome,wasAnimating,pendingRefresh,needSettle;
+  volatile float outX,outY,over=1f; // over: share of the overscan in effect
+
+  void freezeOffset(){
+   biasX=outX;biasY=outY;x=0f;y=0f;
+  }
+
+  boolean hasOffset(){
+   return outX!=0f||outY!=0f||biasX!=0f||biasY!=0f||x!=0f||y!=0f||pushedX!=0f||pushedY!=0f;
+  }
+
+  void clearOffset(){
+   x=y=biasX=biasY=outX=outY=pushedX=pushedY=amount=0f;
+   reference=null;lastNs=0;idleSince=0;thawAtNs=0;needSettle=false;
+  }
+
+  void lockScreen(){
+   clearOffset();over=0f;pushedOver=0f;lastRotation=-1;wasHome=false;wasAnimating=false;pendingRefresh=false;
+  }
+
+  void onDisabled(){
+   clearOffset();wasHome=false;wasAnimating=false;pendingRefresh=false;
+  }
+
+  void onTargetChanged(boolean home,boolean listening){
+   if(home){
+    if(!wasHome){
+     needSettle=true;
+     pendingRefresh=true;
+     if(!listening){reference=null;lastNs=0;idleSince=0;}
+    }
+    wasHome=true;
+   }else{
+    if(wasHome)freezeOffset();
+    wasHome=false;
+   }
+  }
+
+  int step(float[] values,long nowNs,boolean home,boolean enabled,boolean locked,boolean animating,int rot,float shift,float shortSide){
+   float[] q=quaternion(values);
+   float dt=lastNs==0?0f:Math.min(0.1f,Math.max(0f,(nowNs-lastNs)*1e-9f));
+   lastNs=nowNs;
+   if(!enabled){
+    onDisabled();
+    return ACTION_UNREGISTER;
+   }
+   if(!home&&locked){
+    boolean changed=over!=0f||hasOffset();
+    lockScreen();
+    return (changed?ACTION_REASSERT:ACTION_NONE)|ACTION_UNREGISTER;
+   }
+   if(home&&!wasHome){
+    wasHome=true;needSettle=true;pendingRefresh=true;
+   }else if(!home&&wasHome){
+    wasHome=false;freezeOffset();
+   }
+   if(needSettle){
+    needSettle=false;
+    thawAtNs=Math.max(thawAtNs,nowNs+SETTLE_NS);
+   }
+   if(animating){
+    freezeOffset();
+    reference=q;
+    wasAnimating=true;
+    idleSince=0;
+    thawAtNs=Math.max(thawAtNs,nowNs+SETTLE_NS);
+    return ACTION_NONE;
+   }
+   int action=ACTION_NONE;
+   if(wasAnimating){wasAnimating=false;pendingRefresh=true;}
+   if(home&&lastRotation!=-1&&lastRotation!=rot){
+    clearOffset();
+    lastRotation=rot;
+    pendingRefresh=true;
+   }
+   if(pendingRefresh){
+    pendingRefresh=false;
+    pushedX=outX;pushedY=outY;pushedOver=over;
+    action|=ACTION_REASSERT;
+   }
+   if(!home){
+    freezeOffset();
+    reference=q;
+    if(idleSince==0)idleSince=nowNs;
+    else if(nowNs-idleSince>IDLE_NS){idleSince=0;reference=null;lastNs=0;thawAtNs=0;action|=ACTION_UNREGISTER;}
+    return action;
+   }
+   lastRotation=rot;
+   idleSince=0;
+   if(nowNs<thawAtNs){
+    freezeOffset();
+    reference=q;
+    return action;
+   }
+   if(reference==null)reference=q;
+   else reference=nlerp(reference,q,1f-(float)Math.exp(-dt/RECENTER));
+   float[] d=multiply(conjugate(reference),q);
+   if(d[3]<0f){d[0]=-d[0];d[1]=-d[1];d[2]=-d[2];}
+   // Content of a layer behind the screen shifts against the rotation:
+   // about device Y it moves along -X, about device X along +Y (up).
+   float sx=-(float)Math.tanh(2f*d[1]/RANGE),sy=(float)Math.tanh(2f*d[0]/RANGE);
+   float tx,ty;
+   switch(rot){
+    case 1:tx=sy;ty=sx;break;    // display x = device y, display up = -device x
+    case 2:tx=-sx;ty=sy;break;
+    case 3:tx=-sy;ty=-sx;break;
+    default:tx=sx;ty=-sy;break;  // pixel y grows downwards
+   }
+   float follow=dt<=0f?1f:1f-(float)Math.exp(-dt/FOLLOW);
+   float fade=dt<=0f?0f:1f-(float)Math.exp(-dt/FADE);
+   float decay=dt<=0f?1f:(float)Math.exp(-dt/RECENTER);
+   x+=(tx-x)*follow;y+=(ty-y)*follow;
+   biasX*=decay;biasY*=decay;
+   if(Math.abs(biasX)<0.0005f)biasX=0f;
+   if(Math.abs(biasY)<0.0005f)biasY=0f;
+   if(amount<1f)amount=amount>0.998f?1f:amount+(1f-amount)*fade;
+   if(over<1f)over=over>0.998f?1f:over+(1f-over)*fade;
+   outX=clamp(x*amount+biasX);
+   outY=clamp(y*amount+biasY);
+   float peak=shift*shortSide;
+   boolean moved=Math.abs(outX-pushedX)*peak>=0.5f||Math.abs(outY-pushedY)*peak>=0.5f
+    ||(outX==0f&&pushedX!=0f)||(outY==0f&&pushedY!=0f);
+   boolean scaled=over!=pushedOver&&(over==1f||Math.abs(over-pushedOver)*shift*shortSide>=0.25f);
+   if(moved||scaled){
+    pushedX=outX;pushedY=outY;pushedOver=over;
+    if((action&ACTION_REASSERT)==0)action|=ACTION_UPDATE;
+   }
+   return action;
+  }
+
+  private static float clamp(float v){return v<-1f?-1f:(v>1f?1f:v);}
+  private static float[] quaternion(float[] v){
+   float w=v.length>3?v[3]:(float)Math.sqrt(Math.max(0f,1f-v[0]*v[0]-v[1]*v[1]-v[2]*v[2]));
+   return new float[]{v[0],v[1],v[2],w};
+  }
+  private static float[] conjugate(float[] q){return new float[]{-q[0],-q[1],-q[2],q[3]};}
+  private static float[] multiply(float[] a,float[] b){
+   return new float[]{
+    a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
+    a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
+    a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],
+    a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]};
+  }
+  private static float[] nlerp(float[] a,float[] b,float t){
+   float dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3],s=dot<0f?-1f:1f;
+   float[] r=new float[4];float n=0f;
+   for(int i=0;i<4;i++){r[i]=a[i]+(s*b[i]-a[i])*t;n+=r[i]*r[i];}
+   n=(float)Math.sqrt(n);for(int i=0;i<4;i++)r[i]/=n;
+   return r;
+  }
+ }
  private WallpaperTilt(XposedInterface xposed,ClassLoader loader)throws ReflectiveOperationException{
   this.xposed=xposed;
   Class<?> wallpaperController=loader.loadClass("com.android.server.wm.WallpaperController");
@@ -66,9 +230,16 @@ final class WallpaperTilt implements SensorEventListener {
   lastHScale=field(windowState,"mLastHScale");lastVScale=field(windowState,"mLastVScale");lastPosition=field(windowState,"mLastSurfacePosition");
   updateScale=method(windowState,"updateScaleIfNeeded");schedule=method(windowState,"scheduleAnimation");
   try{
+   portraitX=field(windowState,"mPortraitXOffset");
+   portraitY=field(windowState,"mPortraitYOffset");
+   portraitScale=field(windowState,"mPortraitWallpaperScale");
+  }catch(ReflectiveOperationException ignored){portraitX=portraitY=portraitScale=null;}
+  try{
    transitions=field(loader.loadClass("com.android.server.wm.WindowContainer"),"mTransitionController");
    inTransition=method(transitions.getType(),"inTransition");
-  }catch(ReflectiveOperationException e){transitions=null;inTransition=null;xposed.log(Log.WARN,TAG,"Wallpaper tilt: transition state unavailable, no freeze during transitions");}
+   try{isCollecting=method(transitions.getType(),"isCollecting");}
+   catch(ReflectiveOperationException ignored){isCollecting=null;}
+  }catch(ReflectiveOperationException e){transitions=null;inTransition=null;isCollecting=null;xposed.log(Log.WARN,TAG,"Wallpaper tilt: transition state unavailable, no freeze during transitions");}
   // setWallpaperOffset has a single caller; keep it from being inlined there.
   xposed.deoptimize(method(wallpaperController,"updateWallpaperOffset",windowState));
   xposed.deoptimize(tokenUpdate);
@@ -82,13 +253,18 @@ final class WallpaperTilt implements SensorEventListener {
    if(side<=0f)return chain.proceed();
    lastShortSide=side;
    float s=shift,peak=s*side;
-   int dx=(Integer)chain.getArg(0)+Math.round(outX*peak);
-   int dy=(Integer)chain.getArg(1)+Math.round(outY*peak);
-   // The overscan stays while the feature is on: only the shift fades in and
-   // out with Home, so returning from an app never zooms the wallpaper. Only
-   // the lock screen drops it (see evaluate).
-   float scale=(Float)chain.getArg(2)*(1f+2f*s*OVERSCAN*over);
-   return chain.proceed(new Object[]{dx,dy,scale});
+   int dx=(Integer)chain.getArg(0)+Math.round(state.outX*peak);
+   int dy=(Integer)chain.getArg(1)+Math.round(state.outY*peak);
+   // The overscan stays while the feature is on: only the lock screen drops it
+   // (see evaluate), so returning from an app never zooms the wallpaper.
+   float scale=(Float)chain.getArg(2)*(1f+2f*s*OVERSCAN*state.over);
+   Object r=chain.proceed(new Object[]{dx,dy,scale});
+   // HyperOS's setPortraitWallpaperOffset ignores negative dy, leaving
+   // MiuiWallpaperSurfaceAnimation with a stale offset that snaps on landing.
+   if(portraitX!=null&&frame.height()>=frame.width()){
+    portraitX.setInt(w,dx);portraitY.setInt(w,dy);portraitScale.setFloat(w,scale);
+   }
+   return r;
   });
   hookMiuiScale(loader);
   // The private target setter is small enough for AOT to inline; watch its caller.
@@ -124,7 +300,7 @@ final class WallpaperTilt implements SensorEventListener {
     Object d=owner.get(chain.getThisObject());
     if(stopped||!enabled||d==null||(Integer)id.invoke(d)!=0)return chain.proceed();
     Object[] args=chain.getArgs().toArray();
-    args[2]=(Float)args[2]*(1f+2f*shift*OVERSCAN*over);
+    args[2]=(Float)args[2]*(1f+2f*shift*OVERSCAN*state.over);
     return chain.proceed(args);
    });
    try{
@@ -192,21 +368,33 @@ final class WallpaperTilt implements SensorEventListener {
  private boolean miuiAnimating()throws ReflectiveOperationException{
   return miuiAnimation!=null&&(Boolean)miuiAnimating.invoke(miuiAnimation);
  }
+ private void stopListening(){
+  if(listening&&sensors!=null){sensors.unregisterListener(this);listening=false;}
+ }
  // Handler thread: start listening when Home becomes the wallpaper target.
  private void evaluate(){
-  if(stopped||!enabled)return;
+  if(stopped)return;
+  if(!enabled){stopListening();state.onDisabled();return;}
   Object c=controller;if(c==null)return;
   try{
-   boolean home;
+   boolean home,locked;
    synchronized(globalLock.get(service.get(c))){
     home=isHome(c);
+    locked=(Boolean)keyguardLocked.invoke(display.get(c));
     // The wallpaper app zooms its own window surface in when the screen turns
     // on, without the overscan; WindowManager then writes the resting zoom. The
-    // lock screen has no tilt, so it goes without the overscan and that write
-    // matches; Home fades the overscan back in with the shift.
-    if(!home&&over!=0f&&(Boolean)keyguardLocked.invoke(display.get(c))){over=0f;pushedOver=0f;reassert(c);}
+    // lock screen has no tilt, so it goes without the overscan and offset and
+    // that write matches; Home fades the overscan back in with the shift.
+    if(!home&&locked){
+     boolean changed=state.over!=0f||state.hasOffset();
+     state.lockScreen();
+     if(changed)reassert(c);
+    }else{
+     state.onTargetChanged(home,listening);
+    }
    }
-   if(home&&!listening){pendingRefresh=true;reference=null;lastNs=0;idleSince=0;listening=sensors.registerListener(this,sensor,PERIOD_US,handler);}
+   if(!home&&locked){stopListening();return;}
+   if(home&&!listening)listening=sensors.registerListener(this,sensor,PERIOD_US,handler);
   }catch(Throwable t){xposed.log(Log.ERROR,TAG,"Wallpaper tilt evaluate failed",t);}
  }
  private boolean isHome(Object c)throws ReflectiveOperationException{
@@ -216,78 +404,31 @@ final class WallpaperTilt implements SensorEventListener {
  private boolean moving(Object c)throws ReflectiveOperationException{
   if(transitions==null)return false;
   Object t=transitions.get(display.get(c));
-  return t!=null&&(Boolean)inTransition.invoke(t);
+  if(t==null)return false;
+  if((Boolean)inTransition.invoke(t))return true;
+  return isCollecting!=null&&(Boolean)isCollecting.invoke(t);
  }
  @Override public void onAccuracyChanged(Sensor s,int accuracy){}
  @Override public void onSensorChanged(SensorEvent e){
   Object c=controller;if(c==null)return;
-  float[] q=quaternion(e.values);
-  float dt=lastNs==0?0f:Math.min(0.1f,(e.timestamp-lastNs)*1e-9f);lastNs=e.timestamp;
-  if(reference==null)reference=q;else reference=nlerp(reference,q,1f-(float)Math.exp(-dt/RECENTER));
-  float[] d=multiply(conjugate(reference),q);
-  if(d[3]<0f){d[0]=-d[0];d[1]=-d[1];d[2]=-d[2];}
-  // Content of a layer behind the screen shifts against the rotation:
-  // about device Y it moves along -X, about device X along +Y (up).
-  float sx=-(float)Math.tanh(2f*d[1]/RANGE),sy=(float)Math.tanh(2f*d[0]/RANGE);
   try{
+   int action;
    synchronized(globalLock.get(service.get(c))){
-    // Keep the wallpaper where a transition or HyperOS's zoom animation (Recents,
-    // which needs no window transition) puts it: that animation writes the
-    // surface matrix every frame from its own interpolated zoom, and a
-    // WindowManager write in between would show the final zoom for a frame.
-    if(moving(c)){wasMoving=true;frozenUntil=e.timestamp+CATCH_UP_NS;return;}
-    if(miuiAnimating()){frozenUntil=e.timestamp+CATCH_UP_NS;return;}
-    if(wasMoving){wasMoving=false;pendingRefresh=true;}
-    if(pendingRefresh&&enabled&&!miuiAnimating()){pendingRefresh=false;reassert(c);}
+    Object d=display.get(c);
     boolean home=isHome(c);
-    float tx,ty;
-    switch((Integer)rotation.invoke(display.get(c))){
-     case 1:tx=sy;ty=sx;break;    // display x = device y, display up = -device x
-     case 2:tx=-sx;ty=sy;break;
-     case 3:tx=-sy;ty=-sx;break;
-     default:tx=sx;ty=-sy;break;  // pixel y grows downwards
-    }
-    // After a freeze the attitude may have moved on; glide there instead of snapping.
-    float follow=dt<=0f?1f:1f-(float)Math.exp(-dt/(e.timestamp<frozenUntil?FADE:FOLLOW)),fade=dt<=0f?0f:1f-(float)Math.exp(-dt/FADE);
-    x+=(tx-x)*follow;y+=(ty-y)*follow;
-    boolean on=home&&enabled;
-    amount+=((on?1f:0f)-amount)*fade;
-    if(!on&&amount<0.002f)amount=0f;
-    if(on&&over<1f)over=over>0.998f?1f:over+(1f-over)*fade;
-    outX=x*amount;outY=y*amount;
-    float peak=shift*lastShortSide;
-    if(Math.abs(outX-pushedX)*peak>=0.5f||Math.abs(outY-pushedY)*peak>=0.5f||Math.abs(amount-pushedAmount)>=0.002f||over!=pushedOver&&(over==1f||Math.abs(over-pushedOver)*shift*lastShortSide>=0.25f)||(amount==0f&&pushedAmount!=0f)){
-     pushedX=outX;pushedY=outY;pushedAmount=amount;pushedOver=over;
-     for(Object t:(List<?>)tokens.get(c))tokenUpdate.invoke(t);
-    }
-    if(on||amount>0f){idleSince=0;return;}
+    boolean locked=(Boolean)keyguardLocked.invoke(d);
+    boolean animating=moving(c)||miuiAnimating();
+    int rot=(Integer)rotation.invoke(d);
+    action=state.step(e.values,e.timestamp,home,enabled,locked,animating,rot,shift,lastShortSide);
+    if((action&State.ACTION_REASSERT)!=0)reassert(c);
+    if((action&State.ACTION_UPDATE)!=0)for(Object t:(List<?>)tokens.get(c))tokenUpdate.invoke(t);
    }
-   if(idleSince==0)idleSince=e.timestamp;
-   else if(e.timestamp-idleSince>IDLE_NS){sensors.unregisterListener(this);listening=false;x=y=0f;}
+   if((action&State.ACTION_UNREGISTER)!=0)stopListening();
   }catch(Throwable t){
-   sensors.unregisterListener(this);listening=false;stopped=true;
+   stopListening();stopped=true;
    refresh();
    xposed.log(Log.ERROR,TAG,"Wallpaper tilt stopped",t);
   }
- }
- private static float[] quaternion(float[] v){
-  float w=v.length>3?v[3]:(float)Math.sqrt(Math.max(0f,1f-v[0]*v[0]-v[1]*v[1]-v[2]*v[2]));
-  return new float[]{v[0],v[1],v[2],w};
- }
- private static float[] conjugate(float[] q){return new float[]{-q[0],-q[1],-q[2],q[3]};}
- private static float[] multiply(float[] a,float[] b){
-  return new float[]{
-   a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
-   a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
-   a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],
-   a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]};
- }
- private static float[] nlerp(float[] a,float[] b,float t){
-  float dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3],s=dot<0f?-1f:1f;
-  float[] r=new float[4];float n=0f;
-  for(int i=0;i<4;i++){r[i]=a[i]+(s*b[i]-a[i])*t;n+=r[i]*r[i];}
-  n=(float)Math.sqrt(n);for(int i=0;i<4;i++)r[i]/=n;
-  return r;
  }
  private static Field field(Class<?> c,String name)throws NoSuchFieldException{
   for(Class<?> k=c;k!=null;k=k.getSuperclass())try{Field f=k.getDeclaredField(name);f.setAccessible(true);return f;}catch(NoSuchFieldException ignored){}

@@ -1,3 +1,12 @@
+# HyperGlass 1.0.24
+
+- 修复开启壁纸倾斜并单手握持返回桌面时，返回动画途中及完成后玻璃背板与壁纸跳变的问题：
+  - 离开桌面进入应用时不再在后台把壁纸偏移衰减归零，而是保持离开桌面时的偏移并按原超时注销传感器，使返回动画落位时真实壁纸与桌面缓存的玻璃材质背景一致；锁屏、屏幕方向变化或关闭开关时仍清零偏移。
+  - 同步竖屏偏移到窗口状态的 `mPortraitXOffset / mPortraitYOffset / mPortraitWallpaperScale`。HyperOS 的 `setPortraitWallpaperOffset` 会丢弃负向 `dy`，导致 `MiuiWallpaperSurfaceAnimation` 在返回动画期间使用过时的壁纸偏移并在动画结束 `reassert` 时单帧跳变；同步后动画全程与落位终点一致。
+  - 过渡冻结扩展到 `TransitionController.isCollecting()` 并在过渡与缩放动画结束后保留 250ms 落位缓冲；冻结与缓冲期间实时对齐机身参考姿态，丢弃单手返回手势积累的角度偏差，解冻后从保留偏移平滑接续而不朝手势方向回扯。
+
+覆盖安装后重启手机。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.23
 
 - 增强 Dart 桌面代码的自动适配能力，修复新版系统桌面（如 `8.01.03.338`）重构大文件夹预览、大图标与返回动画路径后，图标返回途中丢失玻璃背板、大文件夹外层预览无玻璃、主题大图标未处理以及小组件返回跳变的问题。当桌面将方法内逻辑拆入闭包调用或同类私有辅助方法（`ClassName._*`）时，定位与回捕分析先沿直接调用链追踪，找不到时再回退扫描同类私有辅助方法。
