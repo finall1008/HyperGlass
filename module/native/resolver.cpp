@@ -206,6 +206,66 @@ static void append_private_class_helpers(const ElfImage&image,const char*name,st
   if(functions.size()>=64)break;
  }
 }
+static void append_direct_callees(const ElfImage&image,const std::vector<Symbol>&owners,size_t owner_count,std::vector<Symbol>&functions){
+ std::set<uint64_t>seen;for(const auto&s:functions)seen.insert(s.value);
+ const auto&all=image.symbols();
+ for(size_t i=0;i<owner_count&&functions.size()<64;i++){
+  const auto&entry=owners[i];
+  uint64_t end=entry.size?entry.value+entry.size:image.symbol_end(entry);
+  for(uint64_t pc=entry.value;pc+4<=end;pc+=4){
+   uint32_t w=image.word(pc);if((w&0xfc000000)!=0x94000000)continue;
+   uint64_t target=branch_target(w,pc);if(seen.count(target))continue;
+   auto it=std::lower_bound(all.begin(),all.end(),target,[](const Symbol&s,uint64_t address){return s.value<address;});
+   if(it!=all.end()&&it->value==target&&!it->name.empty()){
+    functions.push_back(*it);seen.insert(target);
+    if(functions.size()>=64)break;
+   }
+  }
+ }
+}
+static bool locate_guarded_call(const ElfImage&image,uint64_t call,uint32_t&guard_out,uint32_t&resume_out){
+ const auto&all=image.symbols();
+ auto it=std::upper_bound(all.begin(),all.end(),call,[](uint64_t address,const Symbol&s){return address<s.value;});
+ if(it==all.begin())return false;
+ const Symbol&owner=*--it;
+ uint64_t lo=owner.value,hi=image.symbol_end(owner);
+ if(call<lo||call>=hi)return false;
+ uint64_t cond2=0,skip=0;
+ uint64_t back_limit=call>=lo+24?call-24:lo;
+ for(uint64_t pc=call;pc>back_limit;){
+  pc-=4;uint32_t w=image.word(pc);
+  if((w&0x7c000000)==0x14000000||w==0xd65f03c0)break;
+  if((w&0xff000010)==0x54000000||(w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000){
+   uint64_t target=branch_target(w,pc);
+   if(target>call&&target<hi){cond2=pc;skip=target;}
+   break;
+  }
+ }
+ if(!cond2)return false;
+ uint64_t resume=cond2+4;
+ if(resume>=call)return false;
+ bool has_x1=false,has_x2=false;
+ for(uint64_t pc=resume;pc<call;pc+=4){
+  uint32_t w=image.word(pc);
+  if((w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000||(w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000||w==0xd65f03c0)return false;
+  if(w==0xaa0003e1||w==0xf8716ba1||(w&0xffe00fff)==0xf84003a1)has_x1=true;
+  if(w==0xf8716ba2||(w&0xffe00fff)==0xf84003a2)has_x2=true;
+ }
+ if(!has_x1||!has_x2)return false;
+ uint64_t guard=0,guard_limit=cond2>=lo+48?cond2-48:lo;
+ unsigned guard_count=0;
+ for(uint64_t pc=cond2;pc>guard_limit;){
+  pc-=4;
+  if(pc+4>=cond2)continue;
+  uint32_t w0=image.word(pc),w1=image.word(pc+4);
+  if(w0==0x6b16001f&&(w1&0xff00001f)==0x54000000&&branch_target(w1,pc+4)==skip){
+   guard=pc;guard_count++;
+  }
+ }
+ if(guard_count!=1)return false;
+ guard_out=uint32_t(guard);resume_out=uint32_t(resume);
+ return true;
+}
 void Locator::append_helpers(const char*name,std::vector<Symbol>&functions) const{
  append_class_helpers(image_,name,functions);
 }
@@ -226,35 +286,59 @@ uint32_t Locator::resolve(size_t index){
  if(a.mode==Anchor::SymbolEntry){
   auto owners=image_.named(a.owner,false);
   if(owners.size()==1&&image_.executable(owners.front().value,16))exact.push_back(uint32_t(owners.front().value));
+ }else if(a.mode==Anchor::CallGuard||a.mode==Anchor::CallResume){
+  uint32_t call=resolve(size_t(a.dependency));if(!call)return 0;
+  uint32_t guard=0,resume=0;
+  if(locate_guarded_call(image_,call,guard,resume))exact.push_back(a.mode==Anchor::CallGuard?guard:resume);
  }else if(a.mode==Anchor::NamedCall||a.mode==Anchor::OperandSequence){
   std::set<uint64_t>destinations;
   for(const auto&symbol:image_.named(a.callee))destinations.insert(symbol.value);
   if(a.mode==Anchor::NamedCall&&destinations.empty())return 0;
-  auto functions=image_.named(a.owner);size_t owner_count=functions.size();
-  auto scan_owner=[&](const Symbol&owner){
-   uint64_t end=image_.symbol_end(owner);
-   for(uint64_t pc=owner.value;pc+4<=end;pc+=4){
-    if(a.mode==Anchor::OperandSequence){
-     if(pc+size_t(a.count)*4<=end&&matches_sequence(a,pc))exact.push_back(uint32_t(pc+a.before*4));
-     continue;
+  if(a.mode==Anchor::NamedCall&&(!a.owner||!a.owner[0])){
+   for(const auto&segment:image_.segments()){
+    if(!(segment.p_flags&PF_X))continue;
+    uint64_t begin=segment.p_vaddr,end=segment.p_vaddr+segment.p_filesz;
+    for(uint64_t pc=begin;pc+4<=end;pc+=4){
+     uint32_t word=image_.word(pc);
+     if((word&0xfc000000)!=0x94000000)continue;
+     if(!destinations.count(branch_target(word,pc)))continue;
+     uint64_t result=pc+a.delta;
+     if(result>=begin&&result+4<=end&&image_.executable(result,4)&&(image_.word(result)&a.masks[a.before])==(a.values[a.before]&a.masks[a.before]))
+      exact.push_back(uint32_t(result));
     }
-    uint32_t word=image_.word(pc);
-    if((word&0xfc000000)!=0x94000000)continue;
-    uint64_t callee=branch_target(word,pc);
-    if(!destinations.count(callee))continue;
-    uint64_t result=pc+a.delta;
-    if(result>=owner.value&&result+4<=end&&image_.executable(result,4))exact.push_back(uint32_t(result));
    }
-  };
-  if(a.follow_helpers)append_helpers(a.owner,functions);
-  for(size_t i=0;i<functions.size();i++){
-   if(i==owner_count&&!exact.empty())break;
-   scan_owner(functions[i]);
-  }
-  if(a.follow_helpers&&exact.empty()&&owner_count){
-   size_t before_private=functions.size();
-   append_private_class_helpers(image_,a.owner,functions);
-   for(size_t i=before_private;i<functions.size();i++)scan_owner(functions[i]);
+  }else{
+   auto functions=image_.named(a.owner);size_t owner_count=functions.size();
+   auto scan_owner=[&](const Symbol&owner){
+    uint64_t end=image_.symbol_end(owner);
+    for(uint64_t pc=owner.value;pc+4<=end;pc+=4){
+     if(a.mode==Anchor::OperandSequence){
+      if(pc+size_t(a.count)*4<=end&&matches_sequence(a,pc))exact.push_back(uint32_t(pc+a.before*4));
+      continue;
+     }
+     uint32_t word=image_.word(pc);
+     if((word&0xfc000000)!=0x94000000)continue;
+     uint64_t callee=branch_target(word,pc);
+     if(!destinations.count(callee))continue;
+     uint64_t result=pc+a.delta;
+     if(result>=owner.value&&result+4<=end&&image_.executable(result,4))exact.push_back(uint32_t(result));
+    }
+   };
+   if(a.follow_helpers)append_helpers(a.owner,functions);
+   for(size_t i=0;i<functions.size();i++){
+    if(i==owner_count&&!exact.empty())break;
+    scan_owner(functions[i]);
+   }
+   if(a.follow_helpers&&a.mode==Anchor::OperandSequence&&exact.empty()&&owner_count){
+    size_t before_direct=functions.size();
+    append_direct_callees(image_,functions,owner_count,functions);
+    for(size_t i=before_direct;i<functions.size();i++)scan_owner(functions[i]);
+   }
+   if(a.follow_helpers&&exact.empty()&&owner_count){
+    size_t before_private=functions.size();
+    append_private_class_helpers(image_,a.owner,functions);
+    for(size_t i=before_private;i<functions.size();i++)scan_owner(functions[i]);
+   }
   }
  }else if(a.mode==Anchor::SceneFloor||a.mode==Anchor::SceneCeil){
   uint64_t mark=scene_marks_[a.mode-Anchor::SceneFloor];

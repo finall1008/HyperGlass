@@ -294,5 +294,89 @@ elif mode=='ambiguous':
   struct.pack_into('<Q',entry,8,new);table.extend(entry);new_offset=(len(inner)+7)&-8;inner.extend(b'\0'*(new_offset-len(inner)));inner.extend(table);struct.pack_into('<QQ',inner,at+24,new_offset,len(table));break
  compressed=lzma.compress(inner);new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
  outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
+elif mode=='render-themed-inlined':
+ # Dart inlines filterGroup.isNotEmpty and reuses x0 for processAll's x1.
+ expected=(0xaa0003e1,0x97bc1d9d,0x37200360,0x928025f1,0xf8716ba1)
+ assert struct.unpack_from('<5I',raw,offset(0x1a2560c))==expected
+ struct.pack_into('<5I',raw,offset(0x1a2560c),0xb8407001,0x8b1c8021,0xb840b022,0x34000342,0xaa0003e1)
+elif mode=='render-themed-guard':
+ # Breaking the null guard in renderThemed must disable HG_ICON_STYLE and its dependents.
+ assert struct.unpack_from('<I',raw,offset(0x1a25604))[0]==0x6b16001f
+ struct.pack_into('<I',raw,offset(0x1a25604),0x6b16003f)
+elif mode=='scope-close-relabeled':
+ # Inserting a named symbol between FolmeAnimationDriver._stopMultiSpringSilently
+ # and the anonymous closing async helper must not break scope_close.
+ debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
+ shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
+ for i in range(shnum):
+  at=shoff+i*64;s=struct.unpack_from('<IIQQQQIIQQ',inner,at)
+  if s[1]!=2:continue
+  str_sh=struct.unpack_from('<IIQQQQIIQQ',inner,shoff+s[6]*64)
+  strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
+  symtab=bytearray(inner[s[4]:s[4]+s[5]])
+  ref_shndx=next(struct.unpack_from('<H',symtab,n+6)[0]for n in range(0,len(symtab),24)if struct.unpack_from('<Q',symtab,n+8)[0]==0x1c88608)
+  symtab.extend(struct.pack('<IBBHQQ',len(strtab),0x12,0,ref_shndx,0x1c886e0,0x34))
+  strtab.extend(b'SfAnimStrategy.dispose\0')
+  sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
+  str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)
+  struct.pack_into('<QQ',inner,at+24,sym_off,len(symtab))
+  struct.pack_into('<QQ',inner,shoff+s[6]*64+24,str_off,len(strtab))
+  break
+ compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+ outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
+elif mode in ('large-icon-clip-split','large-icon-clip-layout'):
+ # Extract Radius/BorderRadius/ClipRRect out of _buildLargeIconSized into a
+ # cross-class direct callee helper with swapped x0/x1 and shifted stack slots.
+ src=0x18681dc;dst=0xbf6a6c;nwords=24
+ body=list(struct.unpack_from(f'<{nwords}I',raw,offset(src)))
+ for k,w in enumerate(body):
+  if (w&0xfc000000)==0x94000000:
+   tgt=branch_target(w,src+k*4)
+   body[k]=0x94000000|(((tgt-(dst+k*4))>>2)&0x3ffffff)
+ # Mirror 1029's register swap and stack-slot shift in the ClipRRect sequence.
+ body[1]=(body[1]&~(511<<12))|((-0x20&511)<<12)
+ body[2]=(body[2]&~(511<<12))|((-0x10&511)<<12)
+ body[14]=0xd503201f  # drop mov x1, x0
+ for k in range(15,24):
+  w=body[k]
+  for sh in (0,5):
+   reg=(w>>sh)&31
+   if reg==0:w=(w&~(31<<sh))|(1<<sh)
+   elif reg==1:w=(w&~(31<<sh))|(0<<sh)
+  body[k]=w
+ body[15]=(body[15]&~(511<<12))|((-0x18&511)<<12)
+ body[22]=(body[22]&~(511<<12))|((-8&511)<<12)
+ if mode=='large-icon-clip-layout':
+  # Corrupt ClipRRect.borderRadius offset (+0xf -> +0x13); must disable group 512.
+  assert immediate(body[16])==0xf
+  body[16]=(body[16]&~(511<<12))|(0x13<<12)
+ struct.pack_into(f'<{nwords}I',raw,offset(dst),*body)
+ struct.pack_into('<I',raw,offset(src),0x94000000|(((dst-src)>>2)&0x3ffffff))
+ for k in range(1,nwords):struct.pack_into('<I',raw,offset(src+k*4),0xd503201f)
+ debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
+ shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
+ for i in range(shnum):
+  at=shoff+i*64;s=struct.unpack_from('<IIQQQQIIQQ',inner,at)
+  if s[1]!=2:continue
+  str_sh=struct.unpack_from('<IIQQQQIIQQ',inner,shoff+s[6]*64)
+  strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
+  symtab=bytearray(inner[s[4]:s[4]+s[5]])
+  for n in range(0,len(symtab),24):
+   if struct.unpack_from('<Q',symtab,n+8)[0]==dst:
+    struct.pack_into('<I',symtab,n,len(strtab))
+    struct.pack_into('<Q',symtab,n+16,nwords*4)
+    strtab.extend(b'BigIconDesktopStyle.clipShape\0')
+    break
+  else:
+   ref_shndx=next(struct.unpack_from('<H',symtab,n+6)[0]for n in range(0,len(symtab),24)if struct.unpack_from('<Q',symtab,n+8)[0]==0x1868170)
+   symtab.extend(struct.pack('<IBBHQQ',len(strtab),0x12,0,ref_shndx,dst,nwords*4))
+   strtab.extend(b'BigIconDesktopStyle.clipShape\0')
+  sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
+  str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)
+  struct.pack_into('<QQ',inner,at+24,sym_off,len(symtab))
+  struct.pack_into('<QQ',inner,shoff+s[6]*64+24,str_off,len(strtab))
+  break
+ compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+ outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
 else:raise ValueError(mode)
 Path(sys.argv[3]).write_bytes(raw);print('Created',mode,'feature isolation fixture',flush=True)

@@ -25,6 +25,7 @@ APP_FAILURES = {
     'sf-return-layout': 2 | P, 'material-scene-layout': 2 | P,
     'detached-capture-identity': 2 | P, 'workspace-scroll-layout': 2 | P,
     'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2 | P, 'badge-layout': 32, 'icon-layout': 1 | P,
+    'render-themed-guard': 1 | P, 'large-icon-clip-layout': 512,
     'preview-layout': P, 'preview-patch-renamed': P, 'sf-owner-mismatch': 2 | P,
 }
 # Fixture mode -> reference anchor VAs that must resolve to their own address
@@ -34,6 +35,9 @@ APP_MIGRATIONS = {
     'preview-frame-grown': [0x155ff0c],
     'sf-helper-split': [0x155ff60, 0x1b482a8, 0x1b482dc, 0x1c89bc8, 0x1c89c1c, 0x1c89c58, 0x1c89e44, 0x1c8a2c0],
     'sf-near-return': [0x1c89bc8, 0x1c8a2c0],
+    'render-themed-inlined': [0x1a25604],
+    'scope-close-relabeled': [0x1c887e4],
+    'large-icon-clip-split': [],
 }
 ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout', 'engine-hook-signature', 'engine-consensus-conflict')
 # Engine fixture mode -> impeller::Context & BlitPass slots the resolver must decode.
@@ -82,6 +86,12 @@ def check_plan(name, plan):
     if name in APP_MIGRATIONS:
         resolved = dict(map(tuple, plan['anchors']))
         assert all(resolved.get(va) == va for va in APP_MIGRATIONS[name]), name
+    if name == 'render-themed-inlined':
+        resolved = dict(map(tuple, plan['anchors']))
+        assert resolved.get(0x1a25618) == 0x1a2561c, resolved.get(0x1a25618)
+    if name == 'large-icon-clip-split':
+        resolved = dict(map(tuple, plan['anchors']))
+        assert all(0xbf6a6c <= resolved.get(va, 0) < 0xbf6a6c + 96 for va in (0x18681e8, 0x1868200, 0x1868204, 0x1868208, 0x186820c, 0x186821c, 0x1868238)), name
     if name in ('sf-helper-split', 'sf-near-return'):
         slots = frame_slot_relocations(plan)
         if name == 'sf-helper-split':

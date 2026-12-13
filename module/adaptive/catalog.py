@@ -225,7 +225,7 @@ class Catalog:
   native=image.path.name!='libapp.so'
   for i,a in enumerate(self.model.anchors):
    a.free_renaming=i in read and i not in used
-   if a.free_renaming:
+   if a.free_renaming and a.mode==0:
     # Dart keeps frame slots fixed to identify the site; native C++/Rust stack
     # frames shift on rebuilds, so native context masks stack immediates too.
     fp=self.model.owner_has_fp(image,image.owner(a.va))if native else True
@@ -316,13 +316,24 @@ def snapshot_anchors(model):
   ((0,0,1,5),(1,0,2,5)))
  for pc in (0x1b18ac0,0x1b48494,0x1b49f2c,0x1c8ae94):
   model.named_call(pc,'RenderRepaintBoundary.toImage',delta=4,follow_helpers=True)
+ # The closing capture scope is an anonymous async helper with the unique call
+ # to prepareIconLayers; do not tie it to whichever named symbol precedes it.
+ model.named_call(0x1c887e4,'SfWindowAnimImplementor.prepareIconLayers',delta=4,global_search=True)
  model.named_call(0x1a7efa0,'OffsetLayer._createSceneForImage',delta=4)
  for pc,mode in ((0x1a7f0d4,SCENE_FLOOR),(0x1a7f244,SCENE_CEIL)):
   model.scene_mark(pc,mode,0)
   model.scene_mark(pc+4,mode,4)
 
+def icon_anchors(model):
+ # IconRenderer.renderThemed guards ImageFilterGroup.processAll with a null
+ # check and an empty check that the compiler may inline or outline.
+ call=model.named_call(0x1a25628,'ImageFilterGroup.processAll')
+ model.call_guard(0x1a25604,call)
+ model.call_resume(0x1a25618,call)
+
 def catalogs():
  a=Catalog(REFS/'launcher-801030308/libapp.so')
+ icon_anchors(a.model)
  widget_anchors(a.model)
  snapshot_anchors(a.model)
  a.add_elf(EX/'icons/processor.elf',['.text.helper','.text'],1)
@@ -376,8 +387,21 @@ def catalogs():
   a.constraints.append((group,site,slot_anchor,0,'hg::ConstraintKind::SameOwner'))
  # Large icons: _buildLargeIconSized's SizedBox holds the artwork child and
  # the boxed width and height; its ClipRRect keeps the BorderRadius whose four
- # Radius fields share the resolved radius in the Radius x field.
- for pc,value in [(0x1868294,0xb),(0x186825c,0xf),(0x186828c,0x13),(0x186821c,0xf),(0x1868238,0xb),(0x1868200,7),(0x1868204,0xb),(0x1868208,0xf),(0x186820c,0x13),(0x18681e8,7)]:a.constraints.append((512,a.model.add(pc,frames=False),-1,value))
+ # Radius fields share the resolved radius in the Radius x field. The clip
+ # builder may stay inline or be extracted into a direct callee helper.
+ for pc,value in [(0x1868294,0xb),(0x186825c,0xf),(0x186828c,0x13)]:
+  a.constraints.append((512,a.model.add(pc,frames=False),-1,value))
+ radius_masks=(0xfc000000,0xffe00fe0,0xffe00fe0,0xffe00c00,0xffe00c00)
+ radius_rels=((1,0,3,0),(1,0,4,0),(2,0,3,5),(2,0,4,5))
+ a.constraints.append((512,a.model.operand_sequence(0x18681e8,0x18681dc,radius_masks,radius_rels,follow_helpers=True),-1,7))
+ br_masks=(0xfc000000,0xffffffe0,0xffe00fe0,0xffe00fe0,0xffe00c00,0xffe00c00,0xffe00c00,0xffe00c00,0xfc000000)
+ br_rels=((1,0,3,0),(1,0,4,5),(1,0,5,5),(1,0,6,5),(1,0,7,5),(2,0,4,0),(2,0,5,0),(2,0,6,0),(2,0,7,0))
+ for pc,value in [(0x1868200,7),(0x1868204,0xb),(0x1868208,0xf),(0x186820c,0x13)]:
+  a.constraints.append((512,a.model.operand_sequence(pc,0x18681f0,br_masks,br_rels,follow_helpers=True),-1,value))
+ clip_masks=(0xffe00fe0,0xffe00c00,0xffc003e0,0xffc00000,0xffe00c00,0xffffffe0,0xffe00c00,0xffe00fe0,0xffe00c00)
+ clip_rels=((0,0,1,0),(1,5,4,5),(1,5,6,5),(1,5,8,5),(2,0,3,5),(2,0,3,0),(2,0,4,0),(5,0,6,0),(7,0,8,0))
+ for pc,value in [(0x186821c,0xf),(0x1868238,0xb)]:
+  a.constraints.append((512,a.model.operand_sequence(pc,0x1868218,clip_masks,clip_rels,follow_helpers=True),-1,value))
  # The large icon glass hook returns from buildDesktopIcon's only call to
  # _buildLargeIconSized; the argument setup before that call is not ABI.
  for pc,delta in [(0x1867868,4),(0x186786c,8)]:a.model.named_call(pc,'BigShortcutIconWidget._buildLargeIconSized',delta=delta)

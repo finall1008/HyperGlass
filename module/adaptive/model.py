@@ -11,7 +11,7 @@ from inspect_pair import Image,words
 import rename
 
 NAMED_CALL, OPERAND_SEQUENCE, BRANCH_DESTINATION, RELATIVE_SEQUENCE = range(6,10)
-SCENE_FLOOR, SCENE_CEIL, SYMBOL_ENTRY = range(10,13)
+SCENE_FLOOR, SCENE_CEIL, SYMBOL_ENTRY, CALL_GUARD, CALL_RESUME = range(10,15)
 
 def arm_mask(w,frames=True,fp_is_frame=True):
  if w&0x7c000000==0x14000000:return 0xfc000000
@@ -136,15 +136,53 @@ class Model:
     if c[2]!=s[2]and pc<c[0]+c[1]and len(self.image.names[c[2]])==1:
      a.qualifier=self.add(pc);break
   return index
- def named_call(self,va,callee,delta=0,follow_helpers=False):
+ def named_call(self,va,callee,delta=0,follow_helpers=False,global_search=False):
   index=self.add(va,qualify=False);a=self.anchors[index]
   site=va-delta
   word=words(self.image.read(site,4))[0]
   assert word&0xfc000000==0x94000000
   assert branch_target(word,site) in {s[0]for s in self.image.names[callee]}
   a.mode=NAMED_CALL;a.callee=callee;a.delta=delta
-  a.owner=self.image.owner(site)[2];a.follow_helpers=follow_helpers
+  a.owner='' if global_search else self.image.owner(site)[2];a.follow_helpers=follow_helpers
   return index
+ def call_guard(self,va,call):
+  index=self.add(va,frames=False,qualify=False);a=self.anchors[index]
+  a.mode=CALL_GUARD;a.dependency=call
+  assert self.locate_guarded_call(self.image,self.anchors[call].va)[0]==va,hex(va)
+  return index
+ def call_resume(self,va,call):
+  index=self.add(va,frames=False,qualify=False);a=self.anchors[index]
+  a.mode=CALL_RESUME;a.dependency=call
+  assert self.locate_guarded_call(self.image,self.anchors[call].va)[1]==va,hex(va)
+  return index
+ def locate_guarded_call(self,target,call):
+  lo,hi=target.extent(target.owner(call))
+  if not (lo<=call<hi):return None,None
+  cond2=None;skip=None
+  for pc in range(call-4,max(lo-4,call-28),-4):
+   w=struct.unpack('<I',target.read(pc,4))[0]
+   if (w&0x7c000000)==0x14000000 or w==0xd65f03c0:break
+   if (w&0xff000010)==0x54000000 or (w&0x7e000000) in (0x34000000,0x36000000):
+    t=branch_target(w,pc)
+    if t is not None and call<t<hi:cond2=pc;skip=t
+    break
+  if cond2 is None:return None,None
+  resume=cond2+4
+  if resume>=call:return None,None
+  has_x1=has_x2=False
+  for pc in range(resume,call,4):
+   w=struct.unpack('<I',target.read(pc,4))[0]
+   if (w&0x7c000000)==0x14000000 or (w&0xff000010)==0x54000000 or (w&0x7e000000) in (0x34000000,0x36000000) or w==0xd65f03c0:return None,None
+   if w in (0xaa0003e1,0xf8716ba1) or (w&0xffe00fff)==0xf84003a1:has_x1=True
+   if w==0xf8716ba2 or (w&0xffe00fff)==0xf84003a2:has_x2=True
+  if not (has_x1 and has_x2):return None,None
+  guards=[]
+  for pc in range(cond2-4,max(lo-4,cond2-52),-4):
+   if pc+4>=cond2:continue
+   w0,w1=struct.unpack('<2I',target.read(pc,8))
+   if w0==0x6b16001f and (w1&0xff00001f)==0x54000000 and branch_target(w1,pc+4)==skip:guards.append(pc)
+  if len(guards)!=1:return None,None
+  return guards[0],resume
  def operand_sequence(self,va,start,masks,relations,follow_helpers=False):
   index=self.add(va);a=self.anchors[index]
   a.before=(va-start)//4;a.values=words(self.image.read(start,4*len(masks)));a.masks=tuple(masks)
@@ -195,6 +233,19 @@ class Model:
     symbols.append(s);seen.add(s[0])
     if len(symbols)>=64:break
   return symbols
+ def direct_callees(self,image,owners,symbols):
+  seen={s[0]for s in symbols}
+  for entry in owners:
+   lo=entry[0];hi=lo+entry[1] if entry[1] else image.extent(entry)[1]
+   for off,w in enumerate(words(image.read(lo,hi-lo))):
+    if w&0xfc000000!=0x94000000:continue
+    pc=branch_target(w,lo+off*4)
+    if pc in seen:continue
+    child=image.owner(pc)
+    if child[0]==pc and child[2]:
+     symbols.append(child);seen.add(pc)
+     if len(symbols)>=64:return symbols
+  return symbols
  def renamed(self,target,a,qualifier=None,removed=None):
   # Close candidates of the renamed-window search in the owner itself; sibling
   # helper prologues look alike. `removed` replaces one word by a NOP.
@@ -228,9 +279,25 @@ class Model:
    owners=target.named(a.owner,allow_cpp_path=False)
    if len(owners)==1:cache[index]=owners[0][0]
    return cache[index]
+  if a.mode in (CALL_GUARD,CALL_RESUME):
+   call=self.resolve(target,a.dependency,cache)
+   if call is None:return None
+   guard,resume=self.locate_guarded_call(target,call)
+   cache[index]=guard if a.mode==CALL_GUARD else resume
+   return cache[index]
   if a.mode in (NAMED_CALL,OPERAND_SEQUENCE):
    destinations={s[0]for s in target.names[a.callee]};matches=set()
    if a.mode==NAMED_CALL and not destinations:return None
+   if a.mode==NAMED_CALL and not a.owner:
+    core=a.values[a.before];mask=a.masks[a.before]
+    for base,data in target.loads:
+     for i,w in enumerate(words(data[:len(data)//4*4])):
+      pc=base+i*4
+      if w&0xfc000000==0x94000000 and branch_target(w,pc)in destinations:
+       res=pc+a.delta
+       if base<=res<=base+len(data)-4 and (struct.unpack('<I',target.read(res,4))[0]&mask)==(core&mask):matches.add(res)
+    if len(matches)==1:cache[index]=next(iter(matches))
+    return cache[index]
    owners=list(target.names[a.owner])
    functions=self.helpers(target,a.owner,list(owners))if a.follow_helpers else owners
    def scan_owner(symbol):
@@ -245,6 +312,10 @@ class Model:
    for index_in_range,symbol in enumerate(functions):
     if index_in_range==len(owners) and matches:break
     scan_owner(symbol)
+   if a.follow_helpers and a.mode==OPERAND_SEQUENCE and not matches and owners:
+    before_direct=len(functions)
+    self.direct_callees(target,owners,functions)
+    for symbol in functions[before_direct:]:scan_owner(symbol)
    if a.follow_helpers and not matches and owners:
     before_private=len(functions)
     self.private_helpers(target,a.owner,functions)

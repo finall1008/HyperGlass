@@ -1,3 +1,12 @@
+# HyperGlass 1.0.25
+
+- 增强 Dart 桌面代码的自动适配能力，修复新版系统桌面（如 `8.01.03.1029`）编译优化与方法重构后图标全部回退彩色、过渡快照与大图标玻璃停用的问题：
+  - `IconRenderer.renderThemed` 改为以唯一的 `ImageFilterGroup.processAll` 调用为锚，按控制流与参数装载语义推导空滤镜守卫与续接点（`CallGuard` / `CallResume`），同时兼容 Dart 编译器对 `isNotEmpty` 的内联与非内联形态。
+  - `NamedCall` 支持全可执行段唯一命名调用定位；关闭捕获作用域（`scope_close`）不再绑定到相邻命名符号，在其前插入新方法（如 `SfAnimStrategy.dispose`）时仍准确命中 `SfWindowAnimImplementor.prepareIconLayers` 返回点。
+  - 扩展 `OperandSequence` 的调用链回退至函数本体一层直接调用的跨类辅助方法（优先于同类私有方法扫描），并以寄存器关系掩码校验大图标 `Radius` / `BorderRadius` / `ClipRRect` 字段偏移，适配裁剪构建外提到 `BigIconDesktopStyle.clipShape` 且寄存器重分配的场景；同步补充对应的离线可迁移与隔离失败夹具。
+
+覆盖安装模块后重新加载系统桌面。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.24
 
 - 修复开启壁纸倾斜并单手握持返回桌面时，返回动画途中及完成后玻璃背板与壁纸跳变的问题：

@@ -7,7 +7,7 @@
 namespace hg {
 struct RegisterRelation { uint8_t left,left_shift,right,right_shift; };
 struct Anchor {
- enum Mode : uint8_t { NamedCall=6, OperandSequence, BranchDestination, RelativeSequence, SceneFloor, SceneCeil, SymbolEntry };
+ enum Mode : uint8_t { NamedCall=6, OperandSequence, BranchDestination, RelativeSequence, SceneFloor, SceneCeil, SymbolEntry, CallGuard, CallResume };
  const char *owner;
  uint32_t source;
  uint8_t before,count,mode;
