@@ -942,8 +942,10 @@ def main():
         report.update(launcher=launcher, module_apk_sha256=module)
         if baseline_data:
             expected = json.loads(baseline_data).get("launcher")
-            if expected and expected != launcher:
-                raise RuntimeError(f"Baseline launcher is {expected}, installed launcher is {launcher}")
+            if expected:
+                report["baseline_launcher"] = expected
+                if expected != launcher:
+                    print(f"NOTE Baseline launcher is {expected}, installed launcher is {launcher}", flush=True)
 
         emulator.start_home()
         emulator.wait_top(HOME, seconds=30)

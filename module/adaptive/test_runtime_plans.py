@@ -131,6 +131,20 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
   u.emu_start(base+entry,base+destination,count=4)
   assert u.reg_read(R.UC_ARM64_REG_PC)==base+destination
  print('PASS existing SF return layers use the stock release and recapture path:',Path(planpath).name,flush=True)
+ # Apps opened from Recents still reach the OPEN_FROM_HOME/CLOSE_TO_HOME check
+ # in canUseSfMode so returns to Home keep SF glass capture; OPEN_FROM_RECENTS
+ # still fails that check.
+ recents_guard=address(0x192d720)
+ recents_origin=word(recents_guard-base)
+ assert recents_origin&0xfff80000==0x37200000
+ recents_next=branch_target(recents_origin,recents_guard)
+ for from_recents in (True,False):
+  u=setup()
+  assert branch_target(wi(u,recents_guard),recents_guard)==recents_next
+  u.reg_write(regs[recents_origin&31],nil+(0x20 if from_recents else 0x30))
+  u.emu_start(recents_guard,recents_next,count=2)
+  assert u.reg_read(R.UC_ARM64_REG_PC)==recents_next
+ print('PASS Recents-origin returns reach the canUseSfMode animation-type check:',Path(planpath).name,flush=True)
  # Execute the optional badge pair with current pool/frame relocations. Only
  # the fresh text Color changes; shared white and unrelated objects stay intact.
  for alpha in [0.0,0.35,1.0]:

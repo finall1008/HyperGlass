@@ -95,7 +95,7 @@ class Catalog:
    # Theme large icon glass and its SF capture route build on preview glass
    # but depend on large icon code that launchers add and rewrite separately.
    if va in [0x1867868,0xeb93a8]:group=512
-   control=va in [0x1a2518c,0x1c89c3c,0x1588534,0x158853c,0x1588730,0x15888a8,0x19b0f04]
+   control=va in [0x1a2518c,0x1c89c3c,0x1588534,0x158853c,0x1588730,0x15888a8,0x19b0f04,0x192d720]
    anchor=self.model.add(va,frames=False if control else None,control=control)
    unit=Unit(r.get('reason',hex(va)),va,data,group,False,anchor,code_ranges=[(va,va+len(data))]);self.units.append(unit)
  def relocate(self):

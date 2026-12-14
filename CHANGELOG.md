@@ -1,3 +1,12 @@
+# HyperGlass 1.0.26
+
+- 修复经由最近任务（Recents）打开或切回应用后再上滑返回桌面时，返回动画全程图标玻璃材质丢失、落地后才重新出现的问题：
+  - 从最近任务进入应用时，`FolmeAnimationDriver` 会保留 `sourceRoute='/recents'`；随后返回桌面（`AnimType.CLOSE_TO_HOME`）时，`SfAnimDelegate.canUseSfMode` 会在动画类型判定前因来源路由为最近任务而直接拒绝 SF 动画并回退到本地 Hero 模式，使 `StretchedIconLayer` 直接绘制不含玻璃底板的缓存原始位图。
+  - 在 `SfAnimDelegate.canUseSfMode` 中将最近任务来源的前置拒绝分支改为直通后续 `OPEN_FROM_HOME || CLOSE_TO_HOME` 动画类型判定（按控制流锚点自动适配不同桌面版本）：从最近任务打开应用（`OPEN_FROM_RECENTS`）仍维持原有卡片展开动画，返回桌面（`CLOSE_TO_HOME`）则保留 SF 窗口与完整玻璃图标捕获；同步补充 ARM64 重定位执行回归测试。
+- 放开视觉验收脚本 `validation/visual/capture.py` 对基线与当前安装桌面版本的硬性拦截，改为在报告中记录两端版本并继续执行跨版本自动适配回放。
+
+覆盖安装模块后重新加载系统桌面。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.25
 
 - 增强 Dart 桌面代码的自动适配能力，修复新版系统桌面（如 `8.01.03.1029`）编译优化与方法重构后图标全部回退彩色、过渡快照与大图标玻璃停用的问题：
