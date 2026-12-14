@@ -4,16 +4,26 @@
 #include <unistd.h>
 #include <sys/wait.h>
 namespace {
-bool settings_test=false,storage_available=false,setting_absent=false;
-int setting_error=ENOENT,setting_byte='1',setting_reads=0,setting_batches=0;
+struct MockToggle {
+ bool absent=false;
+ int error=ENOENT,byte='1',reads=0;
+};
+bool settings_test=false,storage_available=false;
+MockToggle badge_mock{},widget_mock{};
+int setting_batches=0;
+unsigned expected_batch_groups=32;
+FILE* open_mock_toggle(MockToggle&mock){
+ ++mock.reads;
+ if(!storage_available||mock.absent){errno=mock.error;return nullptr;}
+ FILE*f=tmpfile();
+ if(f){if(mock.byte!=EOF)fputc(mock.byte,f);rewind(f);}
+ return f;
+}
 FILE* settings_fopen(const char*path,const char*mode){
- if(settings_test&&!strcmp(path,"/storage/emulated/0/Android/media/dev.hyperglass.lsposed/badge-monochrome")){
-  ++setting_reads;
-  if(!storage_available||setting_absent){errno=setting_error;return nullptr;}
-  FILE*f=tmpfile();
-  if(f){if(setting_byte!=EOF)fputc(setting_byte,f);rewind(f);}
-  return f;
- }
+ if(settings_test&&!strcmp(path,"/storage/emulated/0/Android/media/dev.hyperglass.lsposed/badge-monochrome"))
+  return open_mock_toggle(badge_mock);
+ if(settings_test&&!strcmp(path,"/storage/emulated/0/Android/media/dev.hyperglass.lsposed/widget-monochrome"))
+  return open_mock_toggle(widget_mock);
  return fopen(path,mode);
 }
 int settings_access(const char*path,int mode){
@@ -212,7 +222,11 @@ extern "C" bool hg_page_guard_ready(){
  return false;
 }
 extern "C" int hg_apply_batch(const hg_patch*patches,size_t count){
- assert(settings_test&&count==1&&patches[0].group==32);++setting_batches;return 1;
+ assert(settings_test&&count>=1);
+ unsigned groups=0;
+ for(size_t i=0;i<count;i++)groups|=patches[i].group;
+ assert(groups==expected_batch_groups);
+ ++setting_batches;return 1;
 }
 extern "C" int hg_install_native_hook(void*,void*,void**){assert(false);return -1;}
 extern "C" void hg_install_resources(){assert(false);}
@@ -439,41 +453,112 @@ int main(){
  mounted_captures.clear();field(source+3,uint32_t(1234));
  test_viewport=nullptr;original_dispatch=nullptr;test_capture_queue=false;
  puts("PASS workspace scrolling preserves resting captures, recovers scrolled openings and invalidates on viewport resize per view");
- // Each child starts with the real runtime's uncached setting. Failed reads
- // must keep the worker pending; storage recovery must install the badge group.
+ // Each child starts with the real runtime's uncached settings. Failed reads
+ // must keep the worker pending; storage recovery must honor explicit off/on
+ // values and defaults without caching a cold-start failure.
  for(int scenario=0;scenario<6;scenario++){
   pid_t child=fork();assert(child>=0);
   if(!child){
-   settings_test=true;
+   settings_test=true;expected_batch_groups=32;
    for(auto&s:images){s.base=0x1000;s.attempted=true;}
    images[0].result.ready=32;
    hg_patch badge{};badge.group=32;images[0].result.patches.push_back(badge);
    storage_available=scenario>=2;
-   setting_error=scenario==1?EACCES:ENOENT;
-   setting_absent=scenario==3;
-   setting_byte=scenario==4?'0':scenario==5?EOF:'1';
+   badge_mock.error=scenario==1?EACCES:ENOENT;
+   badge_mock.absent=scenario==3;
+   badge_mock.byte=scenario==4?'0':scenario==5?EOF:'1';
    unsigned first=hg_runtime_tick("settings-first");
    bool pending=scenario<2||scenario==5;
    assert(hg_runtime_complete()!=pending);
    assert(first==(scenario==2?32u:0u));
-   assert(setting_reads==1&&setting_batches==(scenario==2?1:0));
+   assert(badge_mock.reads==1&&setting_batches==(scenario==2?1:0));
    if(pending){
     assert(hg_runtime_tick("settings-still-pending")==0);
-    assert(!hg_runtime_complete()&&setting_reads==2&&setting_batches==0);
-    storage_available=true;setting_byte='1';
+    assert(!hg_runtime_complete()&&badge_mock.reads==2&&setting_batches==0);
+    storage_available=true;badge_mock.byte='1';
     assert(hg_runtime_tick("settings-recovered")==32);
-    assert(hg_runtime_complete()&&setting_reads==3&&setting_batches==1);
+    assert(hg_runtime_complete()&&badge_mock.reads==3&&setting_batches==1);
    }else{
     // A successfully read off setting (or a default after storage is ready)
     // retains the documented restart semantics.
     storage_available=false;
-    assert(badge_monochrome()==(scenario==2?1:0)&&setting_reads==1);
+    assert(badge_monochrome()==(scenario==2?1:0)&&badge_mock.reads==1);
    }
    _exit(0);
   }
   int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
  }
- puts("PASS cold-start ENOENT/EACCES and incomplete settings remain pending, recover in the same process and install the badge group; ready defaults and explicit settings stay stable");
+ // Widget monochrome defaults to on when storage is ready and the file is
+ // absent, but cold-start read failures must remain pending so an explicit '0'
+ // is never overridden by the default.
+ for(int scenario=0;scenario<8;scenario++){
+  pid_t child=fork();assert(child>=0);
+  if(!child){
+   settings_test=true;expected_batch_groups=HG_WIDGET_MONOCHROME;
+   for(auto&s:images){s.base=0x1000;s.attempted=true;}
+   images[0].result.ready=HG_WIDGET_MONOCHROME;
+   for(uint16_t group:{uint16_t(HG_WIDGET_ARTWORK),uint16_t(HG_WIDGET_VECTOR),uint16_t(HG_WIDGET_COMPOUND)}){
+    hg_patch p{};p.group=group;images[0].result.patches.push_back(p);
+   }
+   // 0: cold ENOENT -> recover '0' (off)
+   // 1: cold ENOENT -> recover absent (default on)
+   // 2: cold EACCES -> recover '0' (off)
+   // 3: cold ENOENT -> recover '1' (on)
+   // 4: ready '1' (on)
+   // 5: ready absent (default on)
+   // 6: ready '0' (off)
+   // 7: ready EOF -> recover '0' (off)
+   storage_available=scenario>=4;
+   widget_mock.error=scenario==2?EACCES:ENOENT;
+   widget_mock.absent=scenario==5;
+   widget_mock.byte=scenario==6?'0':scenario==7?EOF:'1';
+   unsigned first=hg_runtime_tick("widget-first");
+   bool pending=scenario<4||scenario==7;
+   bool first_on=scenario==4||scenario==5;
+   assert(hg_runtime_complete()!=pending);
+   assert(first==(first_on?unsigned(HG_WIDGET_MONOCHROME):0u));
+   assert(widget_mock.reads==1&&setting_batches==(first_on?1:0));
+   if(pending){
+    assert(hg_runtime_tick("widget-still-pending")==0);
+    assert(!hg_runtime_complete()&&widget_mock.reads==2&&setting_batches==0);
+    storage_available=true;
+    widget_mock.absent=scenario==1;
+    widget_mock.byte=scenario==3?'1':'0';
+    bool recovered_on=scenario==1||scenario==3;
+    assert(hg_runtime_tick("widget-recovered")==(recovered_on?unsigned(HG_WIDGET_MONOCHROME):0u));
+    assert(hg_runtime_complete()&&widget_mock.reads==3&&setting_batches==(recovered_on?1:0));
+    storage_available=false;
+    assert(widget_monochrome()==(recovered_on?1:0)&&widget_mock.reads==3);
+   }else{
+    storage_available=false;
+    assert(widget_monochrome()==(first_on?1:0)&&widget_mock.reads==1);
+   }
+   _exit(0);
+  }
+  int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
+ }
+ // A ready badge setting must not clear a still-pending widget setting.
+ {
+  pid_t child=fork();assert(child>=0);
+  if(!child){
+   settings_test=true;expected_batch_groups=HG_WIDGET_MONOCHROME;
+   for(auto&s:images){s.base=0x1000;s.attempted=true;}
+   images[0].result.ready=HG_WIDGET_MONOCHROME|32;
+   for(uint16_t group:{uint16_t(HG_WIDGET_ARTWORK),uint16_t(HG_WIDGET_VECTOR),uint16_t(HG_WIDGET_COMPOUND),uint16_t(32)}){
+    hg_patch p{};p.group=group;images[0].result.patches.push_back(p);
+   }
+   storage_available=true;
+   widget_mock.byte=EOF;badge_mock.byte='0';
+   assert(hg_runtime_tick("combined-pending")==0);
+   assert(!hg_runtime_complete()&&widget_mock.reads==1&&badge_mock.reads==1&&setting_batches==0);
+   widget_mock.byte='0';
+   assert(hg_runtime_tick("combined-resolved")==0);
+   assert(hg_runtime_complete()&&widget_mock.reads==2&&badge_mock.reads==1&&setting_batches==0);
+   _exit(0);
+  }
+  int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
+ }
+ puts("PASS cold-start ENOENT/EACCES and incomplete settings remain pending for both badge and widget monochrome, recover in the same process and keep ready defaults/explicit values stable");
  Layout layout;Elf64_Phdr code{};code.p_type=PT_LOAD;code.p_flags=PF_R|PF_X;code.p_vaddr=0x1000;code.p_filesz=0x3000;layout.segments.push_back(code);
  std::vector<Mapping>split={{0x11000,0x12000,0,"/target.apk","r-xp"},{0x12000,0x13000,0,"/target.apk","--xp"},{0x13000,0x14000,0,"/target.apk","r-xp"}};
  assert(executable_mapping(0x10000,"/target.apk",layout,split));

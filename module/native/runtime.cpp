@@ -213,37 +213,35 @@ void export_dispatch(uintptr_t*r){
  hg::crop_export_image(peer,(mark>>12)&4095,mark&4095,unsigned(*(uintptr_t*)(image+15)),unsigned(*(uintptr_t*)(image+23)));
 }
 // Written by the module settings page into its shared media directory, which
-// the launcher reads with its storage access. Absent means the default (on).
-bool widget_monochrome(){
- static int value=-1;
- if(value<0){
-  value=1;FILE*f=fopen("/storage/emulated/0/Android/media/dev.hyperglass.lsposed/widget-monochrome","re");
-  if(f){value=fgetc(f)!='0';fclose(f);}
-  if(!value)LOG("Widget artwork keeps provider colors (monochrome off)");
- }
- return value;
-}
-// -1 keeps initialization pending until the setting can be read reliably.
-int badge_monochrome(){
- static int value=-1,last_error=0;
+// the launcher reads with its storage access. -1 keeps initialization pending
+// until the setting can be read reliably.
+int read_toggle_setting(const char*path,const char*label,int fallback,int&value,int&last_error){
  if(value<0){
   int error=0;
-  FILE*f=fopen("/storage/emulated/0/Android/media/dev.hyperglass.lsposed/badge-monochrome","re");
+  FILE*f=fopen(path,"re");
   if(f){
    int setting=fgetc(f);error=ferror(f)?EIO:EAGAIN;fclose(f);
    if(setting=='0'||setting=='1')value=setting-'0';
   }else{
    error=errno;
    // A missing setting means the default only after shared storage is visible.
-   if(error==ENOENT&&access("/storage/emulated/0/Android",F_OK)==0)value=0;
+   if(error==ENOENT&&access("/storage/emulated/0/Android",F_OK)==0)value=fallback;
   }
-  if(value>=0)LOG("Notification badge monochrome %s",value?"on":"off");
+  if(value>=0)LOG("%s monochrome %s",label,value?"on":"off");
   else if(error!=last_error){
-   LOG("Notification badge setting pending errno=%d; will retry",error);
+   LOG("%s setting pending errno=%d; will retry",label,error);
    last_error=error;
   }
  }
  return value;
+}
+int widget_monochrome(){
+ static int value=-1,last_error=0;
+ return read_toggle_setting("/storage/emulated/0/Android/media/dev.hyperglass.lsposed/widget-monochrome","Widget artwork",1,value,last_error);
+}
+int badge_monochrome(){
+ static int value=-1,last_error=0;
+ return read_toggle_setting("/storage/emulated/0/Android/media/dev.hyperglass.lsposed/badge-monochrome","Notification badge",0,value,last_error);
 }
 struct ImageState { uintptr_t base=0;std::string path;hg::Resolved result;bool attempted=false; };
 std::array<ImageState,3> images;
@@ -678,11 +676,15 @@ extern "C" unsigned hg_runtime_tick(const char*phase){
  for(size_t i=0;i<images.size();i++){
   const auto&r=images[i].result;unsigned enabled=r.ready;
   if(!snapshots)enabled&=~2u;
-  if(i==0&&(enabled&HG_WIDGET_MONOCHROME)&&!widget_monochrome())enabled&=~unsigned(HG_WIDGET_MONOCHROME);
+  if(i==0&&(enabled&HG_WIDGET_MONOCHROME)){
+   int monochrome=widget_monochrome();
+   if(monochrome!=1)enabled&=~unsigned(HG_WIDGET_MONOCHROME);
+   if(monochrome<0)settings_pending=true;
+  }
   if(i==0&&(enabled&32)){
    int monochrome=badge_monochrome();
    if(monochrome!=1)enabled&=~32u;
-   settings_pending=monochrome<0;
+   if(monochrome<0)settings_pending=true;
   }
   ready|=enabled;
   for(const auto&p:r.patches)if(p.group&enabled)batch.push_back(p);
