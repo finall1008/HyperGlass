@@ -1,0 +1,135 @@
+name: 问题反馈 / Bug Report
+description: 反馈渲染异常、功能失效、闪退或兼容问题 / Report rendering issues, broken features, or crashes
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 提交前请确认 / Before Submitting
+        1. 已更新到 [最新 Release](https://github.com/finall1008/HyperGlass/releases/latest) 并验证仍可复现。
+        2. 已在 LSPosed / Vector 中勾选正确作用域（`com.miui.home` 与系统框架 `system`），并在首次勾选系统框架后重启手机。
+        3. **请勿**直接上传系统 APK / SO 文件；先附完整 `HyperGlass` 日志即可。
+
+        ---
+
+        ### 如何收集诊断信息与日志 / How to Collect Logs
+
+        > **注意**：
+        > - **常规桌面渲染 / 图标 / 小组件 / 动画问题**：先执行第 1 步清日志并重启桌面，复现后再导出，以确保包含完整的 `native_init`、`RESOLVED`（三个库）和全部 `APPLIED` 记录。
+        > - **冷开机首次加载 / 壁纸倾斜问题**：**跳过第 1 步**（不要执行 `logcat -c` 或重启桌面），重启手机复现后直接执行第 2 步，以免清掉开机与 `system_server` 日志。
+
+        #### 方式 A：手机本地 Root 终端（Termux / MT 管理器终端等）
+        1. 获取 Root 权限，清日志并重启桌面（冷开机 / 壁纸倾斜问题跳过后两行）：
+           ```sh
+           su
+           logcat -c
+           am force-stop com.miui.home
+           ```
+        2. 回到桌面等待加载完成并**复现问题**（建议同时截图）。
+        3. 一键导出环境信息与完整日志到 `/sdcard/Download/hyperglass-report.txt`：
+           ```sh
+           {
+             echo "=== Device ==="
+             getprop ro.product.model
+             getprop ro.product.device
+             getprop ro.build.version.incremental
+             echo "=== HyperGlass ==="
+             dumpsys package dev.hyperglass.lsposed | grep -E "versionName|versionCode"
+             echo "=== Launcher ==="
+             dumpsys package com.miui.home | grep -E "versionName|versionCode"
+             echo "=== Settings ==="
+             head -n 1 /storage/emulated/0/Android/media/dev.hyperglass.lsposed/* 2>/dev/null
+             echo "=== Logcat (HyperGlass) ==="
+             logcat -d -v time -s HyperGlass
+           } > /sdcard/Download/hyperglass-report.txt
+           ```
+           如遇到桌面闪退 / 崩溃，请额外导出崩溃日志：
+           ```sh
+           logcat -d -v time -b crash > /sdcard/Download/hyperglass-crash.txt
+           ```
+
+        #### 方式 B：电脑 ADB
+        1. 清日志并重启桌面（冷开机 / 壁纸倾斜问题跳过）：
+           ```sh
+           adb shell "su -c 'logcat -c && am force-stop com.miui.home'"
+           ```
+        2. 在手机上复现问题并截图，然后在电脑执行：
+           ```sh
+           adb shell "su -c 'echo === Device ===; getprop ro.product.model; getprop ro.product.device; getprop ro.build.version.incremental; echo === HyperGlass ===; dumpsys package dev.hyperglass.lsposed | grep -E \"versionName|versionCode\"; echo === Launcher ===; dumpsys package com.miui.home | grep -E \"versionName|versionCode\"; echo === Settings ===; head -n 1 /storage/emulated/0/Android/media/dev.hyperglass.lsposed/* 2>/dev/null; echo === Logcat ===; logcat -d -v time -s HyperGlass'" > hyperglass-report.txt
+           ```
+
+  - type: input
+    id: module_version
+    attributes:
+      label: HyperGlass 版本 / Module Version
+      placeholder: 例如 / e.g. 1.0.26
+    validations:
+      required: true
+
+  - type: input
+    id: launcher_version
+    attributes:
+      label: 系统桌面版本 / Launcher Version (com.miui.home)
+      description: 可从上方命令的 === Launcher === 输出中复制 versionName 与 versionCode
+      placeholder: 例如 / e.g. RELEASE-8.01.03.308-... (801030308)
+    validations:
+      required: true
+
+  - type: input
+    id: device_env
+    attributes:
+      label: 机型与系统版本 / Device & HyperOS Version
+      description: 折叠屏、平板或移植包请注明 / Please note foldable, tablet, or port ROM if applicable
+      placeholder: 例如 / e.g. Xiaomi 18 Fold (lhasa) / OS4.0.x.x.XXXXXX
+    validations:
+      required: true
+
+  - type: input
+    id: hook_env
+    attributes:
+      label: Root 与 Hook 框架 / Root & Hook Framework
+      description: 注明框架版本及已勾选作用域 / Framework version and enabled scope
+      placeholder: 例如 / e.g. KernelSU + LSPosed 2.2.1 (7912)，作用域：com.miui.home + system
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: setup_state
+    attributes:
+      label: 当前配置状态（按实际情况勾选） / Current Setup
+      options:
+        - label: 小组件单色已开启 / Widget monochrome enabled
+        - label: 通知角标白底黑字已开启 / Monochrome notification badges enabled
+        - label: 壁纸倾斜已开启 / Wallpaper tilt enabled
+        - label: 使用系统默认主题与默认图标 / Using stock theme and default icons
+        - label: 桌面使用抽屉模式 / Using App Drawer mode
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 现象描述与复现步骤 / Description & Reproduction Steps
+      description: |
+        请说明：1) 具体异常现象；2) 复现步骤；3) 强行停止重启桌面后是否恢复；4) 折叠屏请注明内屏/外屏及复现前是否切换过折叠状态。
+        Describe the issue, steps to reproduce, whether restarting the launcher temporarily fixes it, and inner/outer screen state on foldables.
+      placeholder: |
+        1. ...
+        2. ...
+        是否重启桌面后恢复：是 / 否
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 完整 HyperGlass 诊断报告 / Full Diagnostic Report & Logs
+      description: |
+        请粘贴 hyperglass-report.txt 的完整内容，或将文件直接拖入此处上传（请勿只截取一两行）。
+        Paste the full contents of hyperglass-report.txt or drag-and-drop the file here (please do not paste only 1–2 lines).
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图或补充说明 / Screenshots & Extra Context
+      description: 拖拽上传复现截图或 crash 日志 / Drag-and-drop screenshots or crash logs here

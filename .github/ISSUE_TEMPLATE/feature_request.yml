@@ -1,0 +1,24 @@
+name: 功能建议 / Feature Request
+description: 提出新功能或体验改进建议 / Suggest a new feature or improvement
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的功能或改进 / Proposed Feature
+      description: 简明描述希望新增或调整的行为 / Clearly describe what you want to add or change
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: 使用场景与原因 / Use Case & Motivation
+      description: 说明该功能解决的实际痛点或视觉问题 / Explain the problem or scenario this addresses
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明或参考截图 / Additional Context or Screenshots
+      description: 可选，附带参考效果截图或相关设置说明 / Optional screenshots or details
