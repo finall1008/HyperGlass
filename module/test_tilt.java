@@ -1,6 +1,10 @@
 package dev.hyperglass.lsposed;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 /* Host unit tests for WallpaperTilt.State transition freeze, held-offset
- * handoff and lock-screen behavior. Compiled only by test_host.py. */
+ * handoff, lock-screen behavior and stale-window reassert handling.
+ * Compiled by build.py. */
 public final class test_tilt {
  private static final long STEP_NS=16_666_667L;
  private static final float SHIFT=WallpaperTilt.State.SHIFTS[1];
@@ -217,10 +221,52 @@ public final class test_tilt {
   near(s.outY,0f,1e-6f,"disable clears Y");
  }
 
- public static void main(String[] args){
+ private static final class FakeWindow {
+  boolean removed;
+  boolean validSurface;
+  int applied;
+  FakeWindow(boolean removed,boolean validSurface){
+   this.removed=removed;this.validSurface=validSurface;
+  }
+ }
+
+ private static void testReassertSkipsStaleAndSurfacelessWindows()throws ReflectiveOperationException{
+  Set<Object> tracked=Collections.newSetFromMap(new WeakHashMap<>());
+  FakeWindow dead=new FakeWindow(true,false);
+  FakeWindow pending=new FakeWindow(false,false);
+  FakeWindow live=new FakeWindow(false,true);
+  tracked.add(dead);
+  tracked.add(pending);
+  tracked.add(live);
+  WallpaperTilt.WindowOps ops=new WallpaperTilt.WindowOps(){
+   @Override public boolean isRemoved(Object w){return ((FakeWindow)w).removed;}
+   @Override public boolean hasSurface(Object w){return ((FakeWindow)w).validSurface;}
+   @Override public void apply(Object w){
+    FakeWindow fw=(FakeWindow)w;
+    if(fw.removed||!fw.validSurface)throw new NullPointerException("SurfaceControl null/released");
+    fw.applied++;
+   }
+  };
+  WallpaperTilt.WindowOps.reassert(tracked,ops);
+  check(!tracked.contains(dead),"removed wallpaper window is pruned from tracked set");
+  check(tracked.contains(pending),"surfaceless non-removed window stays tracked until surface arrives");
+  check(tracked.contains(live),"live wallpaper window stays tracked");
+  check(dead.applied==0,"removed wallpaper window is not reasserted");
+  check(pending.applied==0,"surfaceless wallpaper window is skipped without throwing");
+  check(live.applied==1,"live wallpaper window is reasserted");
+
+  // Once the pending window receives a valid surface, subsequent reassert applies to it.
+  pending.validSurface=true;
+  WallpaperTilt.WindowOps.reassert(tracked,ops);
+  check(pending.applied==1,"window is reasserted once surface becomes valid");
+  check(live.applied==2,"live window continues to be reasserted");
+ }
+
+ public static void main(String[] args)throws ReflectiveOperationException{
   testReturnFreezeAndHeldOffset();
   testQuickReturnAndChainedLaunch();
   testLockScreenAndRotationAndDisable();
-  System.out.println("PASS wallpaper tilt holds exit offset across app stays, freezes through return and settle tail, thaws continuously without gesture snap, and resets on lock/rotation/disable");
+  testReassertSkipsStaleAndSurfacelessWindows();
+  System.out.println("PASS wallpaper tilt holds exit offset across app stays, freezes through return and settle tail, thaws continuously without gesture snap, resets on lock/rotation/disable, and skips stale/surfaceless windows on reassert");
  }
 }

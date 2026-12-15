@@ -11,6 +11,7 @@ import android.hardware.SensorManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
+import android.view.SurfaceControl;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -33,7 +34,7 @@ final class WallpaperTilt implements SensorEventListener {
  private final Field target,service,tokens,display,isWallpaper,globalLock,context;
  private final Method owner,parentFrame,tokenUpdate,rotation,displayId,windowDisplay,keyguardLocked;
  private Method inTransition,isCollecting;private Field transitions;
- private final Field lastHScale,lastVScale,lastPosition;private final Method updateScale,schedule;
+ private final Field lastHScale,lastVScale,lastPosition,removed,surfaceControl;private final Method updateScale,schedule;
  private Field portraitX,portraitY,portraitScale;
  private final Set<Object> windows=Collections.newSetFromMap(new WeakHashMap<>());
  private Object miuiAnimation;private Method miuiAnimating;
@@ -228,6 +229,7 @@ final class WallpaperTilt implements SensorEventListener {
   displayId=method(displayContent,"getDisplayId");windowDisplay=method(windowState,"getDisplayId");
   keyguardLocked=method(displayContent,"isKeyguardLocked");
   lastHScale=field(windowState,"mLastHScale");lastVScale=field(windowState,"mLastVScale");lastPosition=field(windowState,"mLastSurfacePosition");
+  removed=field(windowState,"mRemoved");surfaceControl=field(windowState,"mSurfaceControl");
   updateScale=method(windowState,"updateScaleIfNeeded");schedule=method(windowState,"scheduleAnimation");
   try{
    portraitX=field(windowState,"mPortraitXOffset");
@@ -247,7 +249,7 @@ final class WallpaperTilt implements SensorEventListener {
   xposed.hook(offset).intercept(chain->{
    Object w=chain.getThisObject();
    if(stopped||!enabled||!isWallpaper.getBoolean(w)||(Integer)windowDisplay.invoke(w)!=0)return chain.proceed();
-   synchronized(windows){windows.add(w);}
+   if(!removed.getBoolean(w))synchronized(windows){windows.add(w);}
    Rect frame=(Rect)parentFrame.invoke(w);
    float side=Math.min(frame.width(),frame.height());
    if(side<=0f)return chain.proceed();
@@ -353,15 +355,39 @@ final class WallpaperTilt implements SensorEventListener {
   try{synchronized(globalLock.get(service.get(c))){reassert(c);}}
   catch(Throwable t){xposed.log(Log.ERROR,TAG,"Wallpaper tilt refresh failed",t);}
  }
+ interface WindowOps {
+  boolean isRemoved(Object w)throws ReflectiveOperationException;
+  boolean hasSurface(Object w)throws ReflectiveOperationException;
+  void apply(Object w)throws ReflectiveOperationException;
+  // Skip stale or surfaceless wallpaper windows (e.g. after wallpaper service
+  // restarts) before WindowState.updateScaleIfNeeded touches mSurfaceControl.
+  static void reassert(Set<Object> tracked,WindowOps ops)throws ReflectiveOperationException{
+   Object[] list;synchronized(tracked){list=tracked.toArray();}
+   for(Object w:list){
+    if(ops.isRemoved(w)){synchronized(tracked){tracked.remove(w);}continue;}
+    if(!ops.hasSurface(w))continue;
+    ops.apply(w);
+   }
+  }
+ }
  // Holding the WindowManager lock.
  private void reassert(Object c)throws ReflectiveOperationException{
   for(Object t:(List<?>)tokens.get(c))tokenUpdate.invoke(t);
-  Object[] list;synchronized(windows){list=windows.toArray();}
-  for(Object w:list){
-   lastHScale.setFloat(w,-1f);lastVScale.setFloat(w,-1f);updateScale.invoke(w);
-   ((android.graphics.Point)lastPosition.get(w)).set(Integer.MIN_VALUE,Integer.MIN_VALUE);
-   schedule.invoke(w);
-  }
+  WindowOps.reassert(windows,new WindowOps(){
+   @Override public boolean isRemoved(Object w)throws ReflectiveOperationException{
+    return removed.getBoolean(w);
+   }
+   @Override public boolean hasSurface(Object w)throws ReflectiveOperationException{
+    SurfaceControl sc=(SurfaceControl)surfaceControl.get(w);
+    return sc!=null&&sc.isValid();
+   }
+   @Override public void apply(Object w)throws ReflectiveOperationException{
+    lastHScale.setFloat(w,-1f);lastVScale.setFloat(w,-1f);updateScale.invoke(w);
+    android.graphics.Point p=(android.graphics.Point)lastPosition.get(w);
+    if(p!=null)p.set(Integer.MIN_VALUE,Integer.MIN_VALUE);
+    schedule.invoke(w);
+   }
+  });
  }
  // A reassert in the middle of HyperOS's own zoom animation would jump to the
  // resting matrix for a frame; wait until both it and the transition are done.

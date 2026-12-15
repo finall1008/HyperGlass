@@ -1,3 +1,11 @@
+# HyperGlass 1.0.28
+
+- 修复系统壁纸服务（如 `com.miui.miwallpaper`）重启或重建壁纸窗口后，壁纸倾斜永久失效、必须重启手机才恢复的问题：
+  - `WallpaperTilt` 追踪曾进入 `setWallpaperOffset` 的壁纸 `WindowState`；壁纸进程重启后，旧窗口在被 GC 回收前可能仍停留在追踪集合中且 `mSurfaceControl` 已释放置空。在返回桌面触发 `reassert()` 时，`WindowState.updateScaleIfNeeded()` 直接将空 `SurfaceControl` 传入 `SurfaceControl.Transaction.setMatrix` 抛出 `NullPointerException`，导致异常捕获逻辑将 `stopped` 置为 `true` 并注销传感器。
+  - 在 `setWallpaperOffset` Hook 中跳过已移除窗口，并在 `reassert()` 执行前（持有 `mGlobalLock`）校验 `WindowState.mRemoved` 与 `mSurfaceControl.isValid()`：已移除窗口即时移出追踪集合，无有效 surface 的过渡窗口安全跳过不触发异常；同步补充 `test_tilt` 回归测试。
+
+覆盖安装后重启手机。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.27
 
 - 修复关闭「小组件单色」后每次重启手机仍恢复为单色、需要再手动重启一次桌面才生效的问题（#3）：
