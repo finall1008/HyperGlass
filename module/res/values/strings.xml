@@ -1,1 +1,24 @@
-<resources><string name="app_name">HyperGlass</string><string name="description">HyperOS 新桌面：单色玻璃图标、文件夹与小组件</string></resources>
+<resources>
+    <string name="app_name" translatable="false">HyperGlass</string>
+    <string name="description">HyperOS Launcher: monochrome glass icons, folders, and widgets</string>
+    <string name="intro">HyperGlass %1$s\n\nEnable this module in LSPosed / Vector, select System Launcher (com.miui.home) and System Framework in scope, then reboot your device.\n\nIncludes monochrome glass icons, dynamic calendar and clock, folders, MAML, and standard Android widgets.\n\nRequires a framework supporting HyOS native processes and Modern API 102. Automatically reads the installed launcher and rendering libraries, locating targets via method symbols, ARM64 semantics, and call relationships. Class IDs, key fields, and stack slots are derived from the current binaries. If a match is missing or ambiguous, the affected feature is disabled with the reason logged.\n\nRestart the launcher after enabling or disabling the module; restart the launcher after uninstalling to restore default rendering. Check log tag HyperGlass for runtime diagnostics.</string>
+    <string name="launcher_icon_show">Show launcher icon</string>
+    <string name="launcher_icon_hide">Hide launcher icon</string>
+    <string name="launcher_icon_hint">After hiding the launcher icon, reopen this page from the module page in LSPosed / Vector to restore it.</string>
+    <string name="widget_monochrome_on">Widget monochrome: On</string>
+    <string name="widget_monochrome_off">Widget monochrome: Off</string>
+    <string name="widget_monochrome_hint">When enabled, icons, images, and photos inside widgets are rendered in monochrome; when disabled, original colors are preserved while text remains white. Restart System Launcher to apply.</string>
+    <string name="badge_monochrome_on">Monochrome notification badges: On</string>
+    <string name="badge_monochrome_off">Monochrome notification badges: Off</string>
+    <string name="badge_monochrome_hint">When enabled, notification badges use a white background with black text; when disabled, system colors are used. Restart System Launcher to apply.</string>
+    <string name="wallpaper_tilt_on">Wallpaper tilt: On</string>
+    <string name="wallpaper_tilt_off">Wallpaper tilt: Off</string>
+    <string name="wallpaper_tilt_level">Tilt strength: %1$s</string>
+    <string-array name="wallpaper_tilt_levels">
+        <item>Low</item>
+        <item>Standard</item>
+        <item>High</item>
+    </string-array>
+    <string name="wallpaper_tilt_hint">Shifts the home screen wallpaper as the device tilts and automatically recenters when still. Requires enabling System Framework scope in LSPosed / Vector and rebooting once; toggle and strength changes take effect immediately.</string>
+    <string name="settings_write_error">Failed to write setting: %1$s</string>
+</resources>
