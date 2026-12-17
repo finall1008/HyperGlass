@@ -284,7 +284,7 @@ uint32_t Locator::resolve(size_t index){
  resolved_[index]=0;const auto&a=program_.anchors[index];std::vector<uint32_t>exact,elastic;
  bool single_owner=false;
  if(a.mode==Anchor::SymbolEntry){
-  auto owners=image_.named(a.owner,false);
+  auto owners=a.delta>0?image_.named_with_scalar_tail(a.owner,unsigned(a.delta)):image_.named(a.owner,false);
   if(owners.size()==1&&image_.executable(owners.front().value,16))exact.push_back(uint32_t(owners.front().value));
  }else if(a.mode==Anchor::CallGuard||a.mode==Anchor::CallResume){
   uint32_t call=resolve(size_t(a.dependency));if(!call)return 0;
@@ -1019,14 +1019,31 @@ static bool recapture_return_boundary(const ElfImage&image,uintptr_t live,std::v
  memcpy(patch.bytes,code,patch.size);patches.push_back(patch);return true;
 }
 
+static bool decode_add_sp_imm(uint32_t w,uint32_t&rd,int64_t&imm){
+ if((w&0xff8003e0)!=0x910003e0)return false;
+ rd=w&31;
+ if(rd==31)return false;
+ uint32_t shift=(w>>22)&1;
+ imm=int64_t((w>>10)&0xfff)<<(shift*12);
+ return true;
+}
+
 static bool material_frame_info(const ElfImage&image){
  auto render=image.named("_ZNK8impeller15MiGlassContents6RenderERKNS_14ContentContextERKNS_6EntityERNS_10RenderPassE",true);
  auto bind=image.named("_ZN8impeller25MiGlassV13F16VertexShader13BindFrameInfoERNS_14ResourceBinderENS_10BufferViewE",true);
  auto upload=image.named("_ZN8impeller10HostBuffer7EmplaceEPKvmm",true);
- if(render.size()!=1||bind.size()!=1||upload.size()!=1)return false;
- const uint64_t start=render.front().value;
+ auto transform=image.named("_ZN8impeller6Entity18GetShaderTransformEfRKNS_10RenderPassERKNS_6MatrixE",true);
+ if(render.size()!=1||bind.size()!=1||upload.size()!=1||transform.size()!=1)return false;
+ const uint64_t start=render.front().value,end=image.symbol_end(render.front());
  auto calls=direct_calls(image,render.front(),bind.front().value);
- return calls.size()==2&&std::all_of(calls.begin(),calls.end(),[&](uint64_t pc){
+ auto transforms=direct_calls(image,render.front(),transform.front().value);
+ if(calls.size()!=2||transforms.size()!=2)return false;
+ auto is_branch=[](uint32_t w){
+  return (w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000||
+         (w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000;
+ };
+ int64_t frame_off=-1;
+ for(uint64_t pc:calls){
   uint64_t emplace=0;
   for(uint64_t q=pc;q>start&&pc-q<=32;){
    q-=4;uint32_t w=image.word(q);
@@ -1034,26 +1051,106 @@ static bool material_frame_info(const ElfImage&image){
     if(branch_target(w,q)==upload.front().value)emplace=q;
     break;
    }
-   if((w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000||(w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000)break;
+   if(is_branch(w))break;
   }
   if(!emplace)return false;
+  bool size_ok=false,size_clobbered=false,ptr_ok=false,ptr_clobbered=false;
+  int64_t local_off=-1;
   for(uint64_t q=emplace;q>start&&emplace-q<=48;){
    q-=4;uint32_t w=image.word(q);
-   if((w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000||(w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000)break;
-   if((w&0x1f800000)==0x12800000&&(w&31)==3){
-    bool decoded=false;int64_t size=instruction_immediate(w,&decoded);
-    return decoded&&size==192;
+   if(is_branch(w))break;
+   if(!size_ok&&!size_clobbered){
+    if((w&0x1f800000)==0x12800000&&(w&31)==3){
+     bool decoded=false;int64_t size=instruction_immediate(w,&decoded);
+     size_ok=decoded&&size==192;
+     size_clobbered=true;
+    }else{
+     Roles r=roles(w);
+     for(unsigned i=0;i<r.writes;i++)if(r.write[i].bank==0&&((w>>r.write[i].shift)&31)==3)size_clobbered=true;
+    }
+   }
+   if(!ptr_ok&&!ptr_clobbered){
+    uint32_t rd=0;int64_t imm=0;
+    if(decode_add_sp_imm(w,rd,imm)&&rd==2){
+     local_off=imm;ptr_ok=true;ptr_clobbered=true;
+    }else{
+     Roles r=roles(w);
+     for(unsigned i=0;i<r.writes;i++)if(r.write[i].bank==0&&((w>>r.write[i].shift)&31)==2)ptr_clobbered=true;
+    }
+   }
+   if(size_ok&&ptr_ok)break;
+  }
+  if(!size_ok||!ptr_ok||(frame_off>=0&&local_off!=frame_off))return false;
+  frame_off=local_off;
+ }
+ if(frame_off<0)return false;
+ // Collect callee-saved/local registers initialized to sp + frame_off.
+ uint32_t frame_regs=0;
+ for(uint64_t pc=start;pc+4<=end;pc+=4){
+  uint32_t rd=0;int64_t imm=0;
+  if(decode_add_sp_imm(image.word(pc),rd,imm)&&imm==frame_off)frame_regs|=1u<<rd;
+ }
+ // Each F16 path writes Entity::GetShaderTransform into FrameInfo+0x00 and
+ // stores the 64-byte screen matrix into FrameInfo+0x40..+0x80.
+ for(size_t idx=0;idx<2;idx++){
+  const uint64_t gt=transforms[idx];
+  if(gt>=calls[idx]||(idx==1&&gt<=calls[0]))return false;
+  bool sret_ok=false;
+  for(uint64_t q=gt;q>start&&gt-q<=64;){
+   q-=4;uint32_t w=image.word(q);
+   if(is_branch(w)||(w&0xfc000000)==0x94000000)break;
+   uint32_t rd=0;int64_t imm=0;
+   if(decode_add_sp_imm(w,rd,imm)&&rd==0){sret_ok=(imm==frame_off);break;}
+   if((w&0xffe0ffff)==0xaa0003e0){sret_ok=(frame_regs&(1u<<((w>>16)&31)))!=0;break;}
+   Roles r=roles(w);
+   bool writes_x0=false;
+   for(unsigned i=0;i<r.writes;i++)if(r.write[i].bank==0&&((w>>r.write[i].shift)&31)==0)writes_x0=true;
+   if(writes_x0)break;
+  }
+  if(!sret_ok)return false;
+  uint32_t live_regs=frame_regs,quads=0;
+  for(uint64_t q=gt+4;q+4<=end&&q-gt<=96;q+=4){
+   uint32_t w=image.word(q);
+   if(is_branch(w)||(w&0xfc000000)==0x94000000||(w&0xfffffc1f)==0xd63f0000)break;
+   auto mark_store=[&](uint32_t rn,int64_t raw_off,unsigned count){
+    int64_t rel=0;
+    if(rn==31)rel=raw_off-frame_off;
+    else if(live_regs&(1u<<rn))rel=raw_off;
+    else return;
+    for(unsigned k=0;k<count;k++){
+     int64_t pos=rel+int64_t(k)*16;
+     if(pos>=0x40&&pos<0x80&&((pos-0x40)&15)==0)quads|=1u<<((pos-0x40)/16);
+    }
+   };
+   if((w&0xffc00000)==0xad000000){
+    // STP Qt1, Qt2, [Xn, #imm7*16]
+    int32_t imm7=int32_t((w>>15)&0x7f);if(imm7&0x40)imm7-=0x80;
+    mark_store((w>>5)&31,int64_t(imm7)*16,2);
+   }else if((w&0xffc00000)==0x3d800000){
+    // STR Qt, [Xn, #imm12*16]
+    mark_store((w>>5)&31,int64_t((w>>10)&0xfff)*16,1);
+   }else if((w&0xffe00c00)==0x3c800000){
+    // STUR Qt, [Xn, #simm9]
+    int32_t simm9=int32_t((w>>12)&0x1ff);if(simm9&0x100)simm9-=0x200;
+    mark_store((w>>5)&31,simm9,1);
    }
    Roles r=roles(w);
-   for(unsigned i=0;i<r.writes;i++)if(r.write[i].bank==0&&((w>>r.write[i].shift)&31)==3)return false;
+   for(unsigned i=0;i<r.writes;i++)if(r.write[i].bank==0){
+    uint32_t dst=(w>>r.write[i].shift)&31;
+    if(dst<31)live_regs&=~(1u<<dst);
+   }
+   uint32_t rd=0;int64_t imm=0;
+   if(decode_add_sp_imm(w,rd,imm)&&imm==frame_off)live_regs|=1u<<rd;
+   if(quads==0xf)break;
   }
-  return false;
- });
+  if(quads!=0xf)return false;
+ }
+ return true;
 }
 
 static bool material_glass_cache(const ElfImage&image){
- auto get=image.named("_ZN8impeller12MiGlassCache6TryGetERKNS_19MiGlassBlurCacheKeyERKNS_5TRectIfEEPNS0_14BlurCacheEntryEPb");
- auto tinted=image.named("_ZN8impeller12MiGlassCache12TryGetTintedERKNS_19MiGlassBlurCacheKeyERKNS_17MiGlassTintConfigEjPNSt3_fl10shared_ptrINS_7TextureEEE");
+ auto get=image.named_with_scalar_tail("_ZN8impeller12MiGlassCache6TryGetERKNS_19MiGlassBlurCacheKeyERKNS_5TRectIfEEPNS0_14BlurCacheEntryEPb",3);
+ auto tinted=image.named_with_scalar_tail("_ZN8impeller12MiGlassCache12TryGetTintedERKNS_19MiGlassBlurCacheKeyERKNS_17MiGlassTintConfigEjPNSt3_fl10shared_ptrINS_7TextureEEE",3);
  auto remove=image.named("_ZN8impeller12MiGlassCache6RemoveERKNS_19MiGlassBlurCacheKeyE");
  auto query=image.named("_ZN8impeller19MiGlassFilterHelper15QueryGlassCacheEPKN7flutter18DlGlassImageFilterERKNS_14ContentContextERKNS_5TRectIfEENSt3_fl8optionalImEERKNS_19MiGlassBlurCacheKeyERKNS_6MatrixEb",true);
  auto draw=image.named("_ZN8impeller6Canvas17DrawHyperMaterialEPKN7flutter13DlImageFilterERKNS_5TRectIfEERKNSt3_fl8optionalIS6_EENSA_IlEENSA_ImEEf");

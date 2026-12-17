@@ -454,7 +454,8 @@ def catalogs():
  for line in (EX/'engine-patches.txt').read_text().splitlines():
   va,old,new=line.split();v=int(va,16);data=bytes.fromhex(new);e.units.append(Unit('Native glass backdrop and marked frame scheduling',v,data,2,False,e.model.add(v),code_ranges=[(v,v+len(data))]))
  for label,pc in [('.material-raster',0xeaf160),('.material-acquire',0xc39460),('.material-create-texture',0xb4d834),('.material-create-blit',0xb45578),('.material-add-copy',0xb43fd8),('.material-enqueue',0xb4608c),('.material-make-image',0xc5dd7c),('.material-image-ready',0xeaf710),('.material-draw',0xc2ff38),('.material-bind',0xdf1e60),('.material-uniform',0xdf39ec),('.material-buffer-contents',0xddda34),('.material-copy-host',0xdddc40),('.material-cache-try-get',0xd54f84),('.material-cache-try-get-tinted',0xd55958),('.material-cache-remove',0xd5628c)]:
-  e.units.append(Unit(label,pc,b'',2,False,e.model.symbol_entry(pc)))
+  extra_scalar_args=3 if label in ('.material-cache-try-get','.material-cache-try-get-tinted') else 0
+  e.units.append(Unit(label,pc,b'',2,False,e.model.symbol_entry(pc,extra_scalar_args=extra_scalar_args)))
  # TextureVK::GetSize (size_ at +0x20) and PassBlurState pair load (+0x10).
  for pc,value in [(0xda3ccc,0x20),(0xc39dc8,0x10)]:
   e.constraints.append((2,e.model.add(pc,frames=False),-1,value))
@@ -462,11 +463,9 @@ def catalogs():
   e.constraints.append((2,e.model.add(pc,frames=False),-1,value))
  for pc in [0xdf1e94,0xdf3a14,0xdf3a18,0xdf1dd4,0xdf1dd8,0xddda40,0xddda90,0xd5e260]:
   value=immediate(struct.unpack('<I',e.model.image.read(pc,4))[0]);e.constraints.append((2,e.model.add(pc,frames=False),-1,value))
- # Both F16 vertex paths copy the contents' screen matrix into FrameInfo.
- # The resolver validates both uploads through their shared binding call.
- for pc in (0xd5cd40,0xd5d6d4):
-  value=0x188
-  e.constraints.append((2,e.model.add(pc,frames=False),-1,value))
+ # Both F16 vertex paths populate FrameInfo's screen matrix at +0x40..+0x80
+ # and upload 192 bytes through BindFrameInfo; material_frame_info() validates
+ # that destination layout directly without pinning MiGlassContents's source offset.
  # Native object and virtual-call ABI used by the GPU copy. A changed ABI
  # removes the complete snapshot feature before its marker can reach a queue.
  for pc in [0xeaf184,0xeaf2dc,0xc39d4c,0xc39db4,0xc2fc28,0xc2fb68,0xc2fc54,0xc39724,0xc39740,0xc39750,0xc39768,0xb44858,0xb44010,0xb44028,0xb4d8d0,0xc3992c]:

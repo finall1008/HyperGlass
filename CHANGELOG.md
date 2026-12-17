@@ -1,3 +1,13 @@
+# HyperGlass 1.0.29
+
+- 修复系统更新（如 `OS4.0.100.1.XFRCNXM`）升级 `libhyper_os_flutter.so` 后，引擎适配停用（`ready=0`）导致返回桌面动画过程中图标玻璃背板丢失的问题：
+  - 新版引擎为 `impeller::MiGlassCache::TryGet` 末尾新增了 `bool` 参数，且 `impeller::MiGlassContents` 的 `screen_matrix` 成员由 `+0x188` 移至对齐的 `+0x190`（编译器合并为直接 `ldp`），触发精确符号与源偏移硬约束失败，连带停用了整个 SF 快照与原生材质管线（功能组 `2`）。
+  - 为 `ElfImage` 与 `Anchor::SymbolEntry` 新增严格前缀 + `x5..x7` 尾加值传递标量整数参数匹配，仅对 `MiGlassCache::TryGet` 与 `TryGetTinted` 两处缓存拦截 Hook 启用并在 `material.cpp` 完整透传 `x5..x7`（拒绝指针/引用/非标量或栈溢出参数，其余主动调用及满寄存器符号仍强制完整签名匹配）。
+  - 移除对 `MiGlassContents + 0x188` 源偏移的冗余约束，改为在 `material_frame_info()` 中直接验证 `MiGlassContents::Render` 两条 F16 路径均向 `FrameInfo + 0x40..+0x80` 写入 64 字节屏幕矩阵并以 `192` 字节提交给 `BindFrameInfo`；同步补充离线正反回归夹具（`engine-glass-evolved`、`engine-try-get-non-scalar`、`frame-info-matrix-offset`）与 `test_material` 寄存器透传校验。
+- 新增应用设置页与模块描述的英文界面本地化。
+
+覆盖安装模块后重新加载系统桌面。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.28
 
 - 修复系统壁纸服务（如 `com.miui.miwallpaper`）重启或重建壁纸窗口后，壁纸倾斜永久失效、必须重启手机才恢复的问题：

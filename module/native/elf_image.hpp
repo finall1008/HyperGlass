@@ -11,6 +11,7 @@ class ElfImage {
   bool load(const char *path,std::string &error);
   const uint8_t *at(uint64_t address,size_t size) const;
   std::vector<Symbol> named(const char *name,bool allow_cpp_path=false) const;
+  std::vector<Symbol> named_with_scalar_tail(const char *name,unsigned max_extra) const;
   uint64_t symbol_end(const Symbol &symbol) const;
   uint64_t owner_entry(uint64_t address) const;
   const std::vector<Symbol> &symbols()const{return symbols_;}

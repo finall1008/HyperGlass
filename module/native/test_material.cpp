@@ -87,18 +87,23 @@ static void init(uintptr_t key,void*surface,hg::StreamCallback cb,int display,fl
 }
 static bool draw_textures=false;static hg::NativeRef texture_input;static uint32_t seen_texture=0;
 static unsigned cache_lookups=0,tinted_lookups=0;
+static std::array<uintptr_t,3> last_try_get_extras{},last_tinted_extras{};
 static std::map<std::pair<uintptr_t,uint8_t>,uintptr_t> cache_entries;
 static std::vector<std::pair<uintptr_t,hg::BlurCacheKey>> removed_cache_keys;
-static bool cache_lookup(uintptr_t cache,const void*key,const void*,void*entry,bool*found){
+static bool cache_lookup(uintptr_t cache,const void*key,const void*,void*entry,bool*found,
+                         uintptr_t extra0,uintptr_t extra1,uintptr_t extra2){
  cache_lookups++;
+ last_try_get_extras={extra0,extra1,extra2};
  auto item=cache_entries.find({cache,static_cast<const uint8_t*>(key)[0x18]});
  bool hit=item!=cache_entries.end();
  if(found)*found=hit;
  if(hit&&entry)*static_cast<uintptr_t*>(entry)=item->second;
  return hit;
 }
-static bool tinted_lookup(uintptr_t cache,const void*key,const void*,uint32_t,void*){
+static bool tinted_lookup(uintptr_t cache,const void*key,const void*,uint32_t,void*,
+                          uintptr_t extra0,uintptr_t extra1,uintptr_t extra2){
  tinted_lookups++;
+ last_tinted_extras={extra0,extra1,extra2};
  return cache_entries.count({cache,static_cast<const uint8_t*>(key)[0x18]})!=0;
 }
 static void remove_cache_key(uintptr_t cache,const void*key){
@@ -135,23 +140,26 @@ static void check_cache_draw(bool target_rect){
  bool found=true;
  uintptr_t entry=0;
  if(!expect_pin||!selected){
-  assert(hg::material_try_get(101,key.bytes,nullptr,&entry,&found)&&found);
-  assert(entry!=home.texture.object&&hg::material_try_get_tinted(101,key.bytes,nullptr,0,nullptr));
+  assert(hg::material_try_get(101,key.bytes,nullptr,&entry,&found,1,0x55,0xaa)&&found);
+  assert((last_try_get_extras==std::array<uintptr_t,3>{1,0x55,0xaa}));
+  assert(entry!=home.texture.object&&hg::material_try_get_tinted(101,key.bytes,nullptr,0,nullptr,1,0x33,0x77));
+  assert((last_tinted_extras==std::array<uintptr_t,3>{1,0x33,0x77}));
   assert(cache_lookups==lookups+1&&tinted_lookups==tinted+1);
   if(!expect_pin)return;
   key.bytes[0x18]=22;
-  assert(!hg::material_try_get(101,key.bytes,nullptr,nullptr,&found)&&!found);
+  assert(!hg::material_try_get(101,key.bytes,nullptr,nullptr,&found,0,0x12,0x34)&&!found);
+  assert((last_try_get_extras==std::array<uintptr_t,3>{0,0x12,0x34}));
   assert(cache_lookups==lookups+2);
   cache_entries.emplace(std::make_pair(101,22),texture.object);
   return;
  }
  assert(cache_entries.at({101,21})!=texture.object);
- assert(!hg::material_try_get(101,key.bytes,nullptr,&entry,&found)&&!found&&!entry);
- assert(!hg::material_try_get_tinted(101,key.bytes,nullptr,0,nullptr));
+ assert(!hg::material_try_get(101,key.bytes,nullptr,&entry,&found,1,0,0)&&!found&&!entry);
+ assert(!hg::material_try_get_tinted(101,key.bytes,nullptr,0,nullptr,1,0,0));
  auto other_padding=key;
  for(unsigned byte:{4,5,6,7,0x11,0x12,0x13,0x1c,0x1d,0x1e,0x1f})other_padding.bytes[byte]=0xff;
- assert(!hg::material_try_get(101,other_padding.bytes,nullptr,nullptr,nullptr));
- assert(!hg::material_try_get(102,other_padding.bytes,nullptr,nullptr,nullptr));
+ assert(!hg::material_try_get(101,other_padding.bytes,nullptr,nullptr,nullptr,1,0,0));
+ assert(!hg::material_try_get(102,other_padding.bytes,nullptr,nullptr,nullptr,1,0,0));
  assert(cache_lookups==lookups&&tinted_lookups==tinted);
  cache_entries.at({101,21})=texture.object;
  cache_entries.at({102,21})=texture.object;

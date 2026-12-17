@@ -202,13 +202,13 @@ class Model:
   index=self.add(va);a=self.anchors[index]
   a.mode=mode;a.delta=delta
   return index
- def symbol_entry(self,va):
+ def symbol_entry(self,va,extra_scalar_args=0):
   s=self.image.owner(va)
   assert va==s[0]and len(self.image.names[s[2]])==1,hex(va)
   if va in self.by_va:
-   a=self.anchors[self.by_va[va]];a.mode=SYMBOL_ENTRY;a.before=0;a.values=();a.masks=()
+   a=self.anchors[self.by_va[va]];a.mode=SYMBOL_ENTRY;a.before=0;a.values=();a.masks=();a.delta=extra_scalar_args
    return self.by_va[va]
-  a=Anchor(va,s[2],0,0,(),(),mode=SYMBOL_ENTRY)
+  a=Anchor(va,s[2],0,0,(),(),mode=SYMBOL_ENTRY,delta=extra_scalar_args)
   index=len(self.anchors);self.by_va[va]=index;self.anchors.append(a)
   return index
  def helpers(self,image,owner,symbols):

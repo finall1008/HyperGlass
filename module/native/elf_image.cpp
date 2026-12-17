@@ -177,6 +177,32 @@ std::vector<Symbol> ElfImage::named(const char*name,bool allow_cpp_path)const{
  }
  return out;
 }
+/* Match an exact Itanium C++ symbol or one that only appends up to `max_extra`
+ * by-value scalar integer parameters (passed in x0..x7 under AAPCS64, never
+ * pointers, references, aggregates, or floating-point arguments). */
+static bool is_scalar_int_mangle(char c){
+ switch(c){
+  case 'b': case 'c': case 'a': case 'h':
+  case 's': case 't': case 'i': case 'j':
+  case 'l': case 'm': case 'x': case 'y':
+   return true;
+  default:
+   return false;
+ }
+}
+std::vector<Symbol> ElfImage::named_with_scalar_tail(const char*name,unsigned max_extra)const{
+ auto out=named(name,false);
+ if(!out.empty()||!max_extra||!name)return out;
+ const size_t base_len=strlen(name);
+ if(base_len<3||name[0]!='_'||name[1]!='Z'||name[base_len-1]=='v')return out;
+ for(const auto&s:symbols_){
+  if(s.name.size()<=base_len||s.name.size()>base_len+max_extra||s.name.compare(0,base_len,name)!=0)continue;
+  bool scalar=true;
+  for(size_t i=base_len;i<s.name.size();i++)if(!is_scalar_int_mangle(s.name[i])){scalar=false;break;}
+  if(scalar)out.push_back(s);
+ }
+ return out;
+}
 uint64_t ElfImage::symbol_end(const Symbol&s)const{
  uint64_t end=s.value+s.size;for(const auto&next:symbols_)if(next.value>s.value){end=std::max(end,next.value);break;}
  return std::min(end,span_);

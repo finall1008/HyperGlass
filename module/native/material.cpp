@@ -144,19 +144,22 @@ struct ExportPin {
  std::vector<std::pair<uintptr_t,BlurCacheKey>> touched_cache_keys;
 };
 thread_local ExportPin* active_pin=nullptr;
-using CacheTryGet=bool(*)(uintptr_t,const void*,const void*,void*,bool*);
-using CacheTryGetTinted=bool(*)(uintptr_t,const void*,const void*,uint32_t,void*);
+// Forward trailing x5..x7 integer registers so MiGlassCache::TryGet /
+// TryGetTinted stay ABI-safe when newer engines append scalar value flags.
+using CacheTryGet=bool(*)(uintptr_t,const void*,const void*,void*,bool*,uintptr_t,uintptr_t,uintptr_t);
+using CacheTryGetTinted=bool(*)(uintptr_t,const void*,const void*,uint32_t,void*,uintptr_t,uintptr_t,uintptr_t);
 using CacheRemove=void(*)(uintptr_t,const void*);
 CacheTryGet original_try_get=nullptr;
 CacheTryGetTinted original_try_get_tinted=nullptr;
 CacheRemove cache_remove=nullptr;
 
-bool material_try_get(uintptr_t cache,const void*key,const void*rect,void*entry,bool*found){
+bool material_try_get(uintptr_t cache,const void*key,const void*rect,void*entry,bool*found,
+                      uintptr_t extra0,uintptr_t extra1,uintptr_t extra2){
  if(export_kind==2&&active_pin&&active_pin->active&&key){
   const bool target=active_draw&&active_draw->home_backdrop;
   if(target){
    if(found)*found=false;
-  }else if(original_try_get(cache,key,rect,entry,found))return true;
+  }else if(original_try_get(cache,key,rect,entry,found,extra0,extra1,extra2))return true;
   auto normalized=normalize_blur_key(key);
   auto&keys=active_pin->touched_cache_keys;
   auto same_key=[&](const auto&item){
@@ -165,11 +168,12 @@ bool material_try_get(uintptr_t cache,const void*key,const void*rect,void*entry,
   if(std::none_of(keys.begin(),keys.end(),same_key))keys.emplace_back(cache,normalized);
   return false;
  }
- return original_try_get(cache,key,rect,entry,found);
+ return original_try_get(cache,key,rect,entry,found,extra0,extra1,extra2);
 }
-bool material_try_get_tinted(uintptr_t cache,const void*key,const void*tint,uint32_t hash,void*out){
+bool material_try_get_tinted(uintptr_t cache,const void*key,const void*tint,uint32_t hash,void*out,
+                             uintptr_t extra0,uintptr_t extra1,uintptr_t extra2){
  if(export_kind==2&&active_pin&&active_pin->active&&active_draw&&active_draw->home_backdrop)return false;
- return original_try_get_tinted(cache,key,tint,hash,out);
+ return original_try_get_tinted(cache,key,tint,hash,out,extra0,extra1,extra2);
 }
 void finish_export_home_pin(ExportPin&pin){
  if(!pin.active)return;

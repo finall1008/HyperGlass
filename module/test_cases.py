@@ -39,11 +39,12 @@ APP_MIGRATIONS = {
     'scope-close-relabeled': [0x1c887e4],
     'large-icon-clip-split': [],
 }
-ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'glass-cache-layout', 'engine-hook-signature', 'engine-consensus-conflict')
+ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'frame-info-matrix-offset', 'glass-cache-layout', 'engine-hook-signature', 'engine-try-get-non-scalar', 'engine-consensus-conflict')
 # Engine fixture mode -> impeller::Context & BlitPass slots the resolver must decode.
 ENGINE_MIGRATIONS = {
     'context-slot-shift': [0xc0, 0xe8, 0x20, 0x30],
     'engine-rebuilt': [0xb8, 0xe0, 0x18, 0x28],
+    'engine-glass-evolved': [0xb8, 0xe0, 0x18, 0x28],
 }
 ENGINE_SLOTS = [0xb8, 0xe0, 0x18, 0x28]
 # MAML fixture mode -> live target of the replayed prologue call (ELF VA).

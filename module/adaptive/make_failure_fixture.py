@@ -274,6 +274,75 @@ elif mode=='engine-consensus-conflict':
  at=offset(0xc397b0);w=struct.unpack_from('<I',raw,at)[0]
  assert (w&0xffc003ff)==0xf9400108 and immediate(w)==0x10
  struct.pack_into('<I',raw,at,w+(1<<10))
+elif mode=='engine-glass-evolved':
+ # Simulate OS4.0.100+ MiGlass evolution: MiGlassContents screen_matrix moves
+ # from +0x188 to aligned +0x190 (direct ldp without add), and MiGlassCache
+ # TryGet / TryGetTinted append by-value scalar integer flags in x5..x7.
+ for base_pc in (0xd5cd40,0xd5d6d4):
+  at=offset(base_pc)
+  assert struct.unpack_from('<5I',raw,at)==(0x910622ba,0xad400740,0xad0206e0,0xad410b40,0xad030ae0),hex(base_pc)
+  struct.pack_into('<5I',raw,at,0xd503201f,0xad4c86a0,0xad0206e0,0xad4d8aa0,0xad030ae0)
+ debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
+ old1=b'_ZN8impeller12MiGlassCache6TryGetERKNS_19MiGlassBlurCacheKeyERKNS_5TRectIfEEPNS0_14BlurCacheEntryEPb\0'
+ new1=b'_ZN8impeller12MiGlassCache6TryGetERKNS_19MiGlassBlurCacheKeyERKNS_5TRectIfEEPNS0_14BlurCacheEntryEPbb\0'
+ old2=b'_ZN8impeller12MiGlassCache12TryGetTintedERKNS_19MiGlassBlurCacheKeyERKNS_17MiGlassTintConfigEjPNSt3_fl10shared_ptrINS_7TextureEEE\0'
+ new2=b'_ZN8impeller12MiGlassCache12TryGetTintedERKNS_19MiGlassBlurCacheKeyERKNS_17MiGlassTintConfigEjPNSt3_fl10shared_ptrINS_7TextureEEEbi\0'
+ assert old1 in inner and old2 in inner
+ shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
+ for i in range(shnum):
+  at=shoff+i*64;s=struct.unpack_from('<IIQQQQIIQQ',inner,at)
+  if s[1]!=2:continue
+  str_sh=struct.unpack_from('<IIQQQQIIQQ',inner,shoff+s[6]*64)
+  strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
+  symtab=bytearray(inner[s[4]:s[4]+s[5]])
+  replaced=0
+  for n in range(0,len(symtab),24):
+   st_name=struct.unpack_from('<I',symtab,n)[0]
+   end=strtab.index(0,st_name);name=bytes(strtab[st_name:end+1])
+   if name==old1:
+    struct.pack_into('<I',symtab,n,len(strtab));strtab.extend(new1);replaced+=1
+   elif name==old2:
+    struct.pack_into('<I',symtab,n,len(strtab));strtab.extend(new2);replaced+=1
+  assert replaced==2
+  sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
+  str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)
+  struct.pack_into('<QQ',inner,at+24,sym_off,len(symtab))
+  struct.pack_into('<QQ',inner,shoff+s[6]*64+24,str_off,len(strtab))
+  break
+ compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+ outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
+elif mode=='engine-try-get-non-scalar':
+ # Appending a pointer (out-param) to MiGlassCache::TryGet must be rejected so
+ # skipping the original call cannot leave an out-parameter uninitialized.
+ debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
+ old=b'_ZN8impeller12MiGlassCache6TryGetERKNS_19MiGlassBlurCacheKeyERKNS_5TRectIfEEPNS0_14BlurCacheEntryEPb\0'
+ new=b'_ZN8impeller12MiGlassCache6TryGetERKNS_19MiGlassBlurCacheKeyERKNS_5TRectIfEEPNS0_14BlurCacheEntryEPbPb\0'
+ assert old in inner
+ shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
+ for i in range(shnum):
+  at=shoff+i*64;s=struct.unpack_from('<IIQQQQIIQQ',inner,at)
+  if s[1]!=2:continue
+  str_sh=struct.unpack_from('<IIQQQQIIQQ',inner,shoff+s[6]*64)
+  strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
+  symtab=bytearray(inner[s[4]:s[4]+s[5]])
+  for n in range(0,len(symtab),24):
+   st_name=struct.unpack_from('<I',symtab,n)[0]
+   end=strtab.index(0,st_name)
+   if bytes(strtab[st_name:end+1])==old:
+    struct.pack_into('<I',symtab,n,len(strtab));strtab.extend(new);break
+  sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
+  str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)
+  struct.pack_into('<QQ',inner,at+24,sym_off,len(symtab))
+  struct.pack_into('<QQ',inner,shoff+s[6]*64+24,str_off,len(strtab))
+  break
+ compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+ outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
+elif mode=='frame-info-matrix-offset':
+ # Move FrameInfo's screen matrix store from +0x40 to +0x80: material_frame_info
+ # must detect the destination layout change and disable group 2.
+ at=offset(0xd5cd48);word=struct.unpack_from('<I',raw,at)[0]
+ assert word==0xad0206e0,hex(word)
+ struct.pack_into('<I',raw,at,0xad0406e0)
 elif mode=='frame-info-layout':
  at=offset(0xd5dca0);word=struct.unpack_from('<I',raw,at)[0]
  assert immediate(word)==192
