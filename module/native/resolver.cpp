@@ -1791,7 +1791,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  if(!(ready&4))ready&=~uint32_t(HG_WIDGET_MONOCHROME);
  // Preview glass draws the shortcut glass beneath the styled foreground.
  if(!(ready&HG_ICON_STYLE))ready&=~uint32_t(HG_PREVIEW_GLASS);
- if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS);
+ if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS|HG_STRETCHED_ICON_GLASS);
  if((ready&4)&&program.widget_wrap&&!image.named("DensitySemantics.layoutDensity").empty()&&
     !plan_widget_layout_density(image,live,out.patches))out.diagnostic+="Android widget layout-density conversion unresolved; ";
  if((ready&2)&&!strcmp(program.image,"libhyper_os_flutter.so")){
@@ -1836,7 +1836,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  }
  // Preview and large icon glass ride the SF capture pipeline of group 2.
  if(!(ready&2u))ready&=~uint32_t(HG_PREVIEW_GLASS);
- if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS);
+ if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS|HG_STRETCHED_ICON_GLASS);
  for(size_t i=0;i<program.unit_count;i++){
   const auto&unit=program.units[i];if(!selected[i]||!(ready&unit.group))continue;
   if(unit.shadow){
@@ -1850,7 +1850,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
   if(mprotect(reinterpret_cast<void*>(begin),end-begin,PROT_READ|PROT_EXEC)){ready&=~uint32_t(unit.group);out.diagnostic+="private adapter execute protection failed; ";}
  }
  if(!(ready&2u))ready&=~uint32_t(HG_PREVIEW_GLASS);
- if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS);
+ if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS|HG_STRETCHED_ICON_GLASS);
  bool shadow_used=false;for(size_t i=0;i<program.unit_count;i++)if(selected[i]&&program.units[i].shadow&&(ready&program.units[i].group))shadow_used=true;
  if(allocate&&out.shadow&&!shadow_used){munmap(reinterpret_cast<void*>(out.shadow),out.shadow_size);out.shadow=0;out.shadow_size=0;out.adapter_pages.clear();}
  out.patches.erase(std::remove_if(out.patches.begin(),out.patches.end(),[&](const Patch&p){return !(ready&p.group);}),out.patches.end());out.ready=ready;

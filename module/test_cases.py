@@ -15,17 +15,17 @@ APK_LIB = '!/lib/arm64-v8a/libapp.so'
 REFERENCE = REFS / 'launcher-801030308'
 ENGINE = REFS / 'launcher-801027722/libhyper_os_flutter.so'
 MAML = REFS / 'launcher-801027722/librust_maml_sdk.so'
-FULL = 1015
+FULL = 2039
 # Fixture mode -> feature groups it must disable on the reference launcher.
-# Preview and large icon glass (256) also follow the icon style (1) and the SF
-# capture group (2); large icon glass (512) follows preview glass.
-P = 256 | 512
+# Preview glass (256) follows the icon style (1) and SF capture (2); large icon
+# glass (512) and stretched icon flight glass (1024) follow preview glass.
+P = 256 | 512 | 1024
 APP_FAILURES = {
     'core-layout': 2 | P, 'scene-view-layout': 2 | P, 'maml-repaint-layout': 2 | P,
     'sf-return-layout': 2 | P, 'material-scene-layout': 2 | P,
     'detached-capture-identity': 2 | P, 'workspace-scroll-layout': 2 | P,
     'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2 | P, 'badge-layout': 32, 'icon-layout': 1 | P,
-    'render-themed-guard': 1 | P, 'large-icon-clip-layout': 512,
+    'render-themed-guard': 1 | P, 'large-icon-clip-layout': 512, 'stretched-icon-layout': 1024,
     'preview-layout': P, 'preview-patch-renamed': P, 'sf-owner-mismatch': 2 | P,
 }
 # Fixture mode -> reference anchor VAs that must resolve to their own address

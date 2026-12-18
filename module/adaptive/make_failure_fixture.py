@@ -447,5 +447,11 @@ elif mode in ('large-icon-clip-split','large-icon-clip-layout'):
   break
  compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
  outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
+elif mode=='stretched-icon-layout':
+ # Stretched icon flights fabricate _AnimatedIndicatorWrapperState.build's
+ # Opacity frame; a changed frame size must disable only group 1024.
+ frame=image.names['_AnimatedIndicatorWrapperState.build'][0][0]+8
+ at=offset(frame);word=struct.unpack_from('<I',raw,at)[0];assert word&0xffc003ff==0xd10001ef
+ struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x20<<10))
 else:raise ValueError(mode)
 Path(sys.argv[3]).write_bytes(raw);print('Created',mode,'feature isolation fixture',flush=True)

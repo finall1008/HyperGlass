@@ -51,7 +51,8 @@ linked=ELFFile(open(H/'capture.elf','rb'))
 # into a private range at runtime. The limits bound each section's link slot.
 limits={'.capture_root':0xac8,'.widget_helpers':0x300,'.capture_meta':0x25c,'.hooks':0xe0,'.capture_small':0x1d8,'.limit_test':0xc0,'.bridge':0x140,'.text_color':0xe4}
 limits['.badge']=64
-limits['.preview_glass']=832
+limits['.preview_glass']=896
+limits['.stretched_glass']=512
 if flags:limits.update({'.capture_config':156,'.widget_spans':12,'.widget_wrap':96,'.widget_image_filter':20,'.maml_repaint':64,'.material_scene':64,'.material_scroll':64,'.detached_capture':4096,'.icon_retake':64,'.icon_register':64})
 for sec in linked.iter_sections():
  if sec['sh_type']in ['SHT_REL','SHT_RELA']:assert sec['sh_size']==0
@@ -65,6 +66,8 @@ for va,name in [(0x1592d58,'badge_text'),(0x1592e94,'badge_background')]:patch(v
 for va,name in [(0x156014c,'preview_glass_pair'),(0x156055c,'preview_glass_default')]:patch(va,branch(va,symbols[name]),'Folder preview icons: desktop shortcut glass background')
 for va,name in [(0x1868a4c,'preview_background_resume'),(0x1868adc,'preview_stack_done')]:patch(va,branch(va,symbols[name]),'Folder preview icons: continue the desktop glass Stack for preview frames')
 patch(0x1867868,branch(0x1867868,symbols['large_glass']),'Large icons: desktop shortcut glass behind the sized theme artwork')
+assert read(0x11f8778,4)==bytes.fromhex('20f001b8')
+patch(0x11f8778,branch(0x11f8778,symbols['stretched_glass']),'Stretched icon Hero flights: desktop shortcut glass behind the cached foreground bitmap')
 assert read(0x1868afc,4)==bytes.fromhex('e10302aa')
 patch(0x1868afc,branch(0x1868afc,symbols['large_stack_stored']),'Large icons: resume after the glass Stack becomes the SizedBox child')
 patch(0x1868758,branch(0x1868758,symbols['preview_radius'],True),'Folder preview icons: glass corner radius for the preview size')

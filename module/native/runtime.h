@@ -14,6 +14,8 @@ enum {
  HG_PREVIEW_GLASS = 256,
  // Theme large icon glass and its SF capture route; requires preview glass.
  HG_LARGE_ICON_GLASS = 512,
+ // Non-SF stretched icon Hero flights; requires preview glass.
+ HG_STRETCHED_ICON_GLASS = 1024,
 };
 struct hg_patch {
  uintptr_t address;

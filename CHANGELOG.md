@@ -1,3 +1,12 @@
+# HyperGlass 1.0.30
+
+- 修复横屏应用返回桌面动画过程中图标玻璃背板丢失、落位后才闪现的问题：
+  - 横屏返回时 `SfAnimDelegate.canUseSfMode` 因 `rotationEnabled=true` 且系统桌面关闭了 SF 旋转动画而回退到 Flutter Hero 路径（`AppIconLaunchWrapper` → `AppIconFillHelper.buildExtendLayout` → `_StretchedIconLayerState.build`），普通应用图标直接通过 `CustomPaint` 绘制无背板的缓存单色前景位图。
+  - 新增独立功能组 `HG_STRETCHED_ICON_GLASS`（1024，依赖 `HG_PREVIEW_GLASS`），在 `_StretchedIconLayerState.build` 的 `CustomPaint` 构造完成点复用 `ShortcutIconWidget.buildDesktopIcon` 的玻璃 `Stack` 与 `ShortCutCommonWidgetMixin.buildBackground`，并通过 `_AnimatedIndicatorWrapperState.build` 的 `Opacity` 分配 safepoint 随动画透明度渐变，同时跳过小组件、未开启遮罩的大图标及零/NaN 透明度帧。
+  - 扩展 `BorderRadius` 圆角识别逻辑，按四个非空 `Radius` 字段同类型 ID 校验，兼容 `AppIconLaunchWrapper` 逐角构造的 `BorderRadius.only` 与统一的 `BorderRadius.circular`；同步补充 `stretched-icon-layout` 隔离夹具及 Unicorn ARM64 回归测试。
+
+覆盖安装模块后重新加载系统桌面。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.29
 
 - 修复系统更新（如 `OS4.0.100.1.XFRCNXM`）升级 `libhyper_os_flutter.so` 后，引擎适配停用（`ready=0`）导致返回桌面动画过程中图标玻璃背板丢失的问题：

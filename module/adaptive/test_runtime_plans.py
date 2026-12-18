@@ -65,7 +65,7 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
   assert u.reg_read(regs[15])==0x2f0000
   if not taken:assert u.reg_read(regs[16])==0
  print('PASS icon GlobalKey bridges replay the parent spill and class-range branch:',Path(planpath).name,flush=True)
- if Path(planpath).stem not in ('reference','future','sf-helper-split','sf-near-return') and p['ready']!=1015:continue
+ if Path(planpath).stem not in ('reference','future','sf-helper-split','sf-near-return') and p['ready']!=2039:continue
  detector,size,_=target.names['SceneTransitionDetector.detectSceneTransition'][0]
  sender=target.names['SceneAnimationSignalManager.sendSignal'][0][0]
  gateway=address(symbols['material_scene_signal'])
@@ -540,4 +540,121 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
    assert all(not(patch_group&group)for _,_,patch_group in p['patches'])
  assert 7<=cfg[6]<2048 and cfg[6]%4==3
  fp=cfg[9]-(1<<32)if cfg[9]>>31 else cfg[9];assert -2048<=fp<0 and fp%8==0
+ if p['ready']&1024:
+  # StretchedIconLayer non-SF flights (such as landscape returns) wrap normal
+  # icons and masked large icons in buildDesktopIcon's glass Stack with Opacity
+  # while skipping widgets, unmasked large icons, zero/NaN opacity and non-uniform radii.
+  build_bg_call=address(0x1868cd8)
+  build_bg=branch_target(original_word(build_bg_call),build_bg_call)
+  opacity_call=address(0x136d328)
+  opacity_stub=branch_target(original_word(opacity_call),opacity_call)
+  stack_start,stack_end=address(0x1868a60),address(0x1868adc)
+  stack_alloc_calls=[pc for pc in range(stack_start,stack_end,4)if original_word(pc)&0xfc000000==0x94000000]
+  assert len(stack_alloc_calls)==3,stack_alloc_calls
+  stack_stubs=[branch_target(original_word(pc),pc) for pc in stack_alloc_calls]
+  wt0_add,wt0_ldr=struct.unpack('<2I',u.mem_read(address(symbols['stretched_widget_type0']),8))
+  wt1_add,wt1_ldr=struct.unpack('<2I',u.mem_read(address(symbols['stretched_widget_type1']),8))
+  wt0_pool=0x300000+immediate(wt0_add)+immediate(wt0_ldr)
+  wt1_pool=0x300000+immediate(wt1_add)+immediate(wt1_ldr)
+  cases=[
+   ('normal-circular',0.45,False,0,None,'circular',True),
+   ('normal-only',1.0,False,0,None,'only',True),
+   ('normal-clamped',1.5,False,0,None,'only',True),
+   ('masked-large',0.8,True,2,None,'circular',True),
+   ('zero-opacity',0.0,False,0,None,'only',False),
+   ('nan-opacity',float('nan'),False,0,None,'only',False),
+   ('widget-type0',1.0,False,0,0,'only',False),
+   ('widget-type1',1.0,False,0,1,'only',False),
+   ('unmasked-large',1.0,True,0,None,'only',False),
+   ('bad-radius-class',1.0,False,0,None,'bad-class',False),
+   ('null-radius-corner',1.0,False,0,None,'null-corner',False),
+  ]
+  for name,alpha,is_big,big_mask,widget_kind,radius_kind,expect_glass in cases:
+   u=setup();fp=u.reg_read(regs[29]);sp=u.reg_read(regs[15])
+   custom_paint,ctx,state,widget,tag,br,r0,r1,r2,r3,bad_obj,bg_w,op_w,arr_w,list_w,stack_w=[heap+0x31001+i*0x100 for i in range(16)]
+   wt0,wt1,app_type=heap+0x36001,heap+0x36101,heap+0x36201
+   q(u,wt0_pool,wt0);q(u,wt1_pool,wt1)
+   q(u,fp-0x48,struct.unpack('<Q',struct.pack('<d',alpha))[0])
+   q(u,fp-0x28,ctx);w(u,ctx+0xf,state);w(u,state+0xb,widget)
+   w(u,state+0x23,nil+(0x20 if is_big else 0x30));w(u,state+0x27,big_mask)
+   w(u,widget+0xb,tag);w(u,widget+0xf,br)
+   w(u,tag+0x13,wt0 if widget_kind==0 else wt1 if widget_kind==1 else app_type)
+   for r,val in [(r0,22.5),(r1,22.5),(r2,22.5),(r3,22.5)]:
+    w(u,r-1,(0x276f<<12)|0x500);ds(u,r+7,[val,val])
+   w(u,bad_obj-1,(0x1234<<12)|0x500);ds(u,bad_obj+7,[10.0,10.0])
+   if radius_kind=='circular':
+    corners=[r0,r0,r0,r0]
+   elif radius_kind=='only':
+    corners=[r0,r1,r2,r3]
+   elif radius_kind=='bad-class':
+    corners=[r0,r1,r2,bad_obj]
+   else:
+    corners=[r0,r1,nil,r3]
+   for off,c in zip((7,0xb,0xf,0x13),corners):w(u,br+off,c)
+   u.reg_write(regs[0],nil+0x30);u.reg_write(regs[1],custom_paint)
+   seen=[]
+   def stretched_hook(u,pc,size,data):
+    if pc==build_bg:
+     assert u.reg_read(regs[1])==br and u.reg_read(regs[30])==address(0x1868a48)
+     dfp=u.reg_read(regs[29])
+     assert qi(u,dfp+8)==address(0x11f875c) and qi(u,dfp-8)==custom_paint and qi(u,dfp-0x10)==nil
+     seen.append('bg');u.reg_write(regs[0],bg_w)
+    elif pc==opacity_stub:
+     assert u.reg_read(regs[30])==address(0x136d32c)
+     ofp=u.reg_read(regs[29]);dfp=qi(u,ofp)
+     assert qi(u,ofp+8)==address(0x1868a48) and qi(u,ofp-8)==bg_w and qi(u,dfp-0x10)==nil+0x20
+     seen.append('opacity');u.reg_write(regs[0],op_w)
+    elif pc==stack_stubs[0]:
+     assert u.reg_read(regs[30])==stack_alloc_calls[0]+4
+     seen.append('array');u.reg_write(regs[0],arr_w)
+    elif pc==stack_stubs[1]:
+     assert u.reg_read(regs[30])==stack_alloc_calls[1]+4
+     seen.append('list');u.reg_write(regs[0],list_w)
+    elif pc==stack_stubs[2]:
+     assert u.reg_read(regs[30])==stack_alloc_calls[2]+4
+     seen.append('stack');u.reg_write(regs[0],stack_w)
+    else:return
+    u.reg_write(R.UC_ARM64_REG_PC,u.reg_read(regs[30]))
+   u.hook_add(UC_HOOK_CODE,stretched_hook)
+   u.emu_start(address(0x11f8778),address(0x11f877c),count=2000)
+   assert u.reg_read(R.UC_ARM64_REG_PC)==address(0x11f877c),name
+   assert wi(u,custom_paint+0x1f)==(nil+0x30)&0xffffffff,name
+   assert u.reg_read(regs[29])==fp and u.reg_read(regs[15])==sp,name
+   if expect_glass:
+    assert seen==['bg','opacity','array','list','stack'],(name,seen)
+    assert u.reg_read(regs[1])==stack_w,name
+    assert wi(u,op_w+0xb)==bg_w&0xffffffff,name
+    assert abs(struct.unpack('<d',u.mem_read(op_w+0xf,8))[0]-min(alpha,1.0))<1e-12,name
+    assert wi(u,arr_w+0xf)==op_w&0xffffffff and wi(u,arr_w+0x13)==custom_paint&0xffffffff,name
+    assert wi(u,stack_w+0xb)==list_w&0xffffffff,name
+   else:
+    assert seen==[] and u.reg_read(regs[1])==custom_paint,(name,seen)
+  # Verify preview_radius resolves both BorderRadius.circular and BorderRadius.only
+  # while preserving x1 on fallback to folder_radius_by_type for ShortcutIconWidget.
+  radius_site=address(0x1868758)
+  radius_fallback=branch_target(original_word(radius_site),radius_site)
+  for rcase,mode,expect_val in [('br-circular','circular',18.0),('br-only','only',22.5),('shortcut-null-key','null-key',None),('shortcut-keyed','keyed',None)]:
+   u=setup();fp=u.reg_read(regs[29])
+   outer_ctx,inner_ctx,recv,r0,r1,r2,r3,other=[heap+0x31001+i*0x100 for i in range(8)]
+   q(u,fp-0x10,inner_ctx);w(u,inner_ctx+0xb,outer_ctx);w(u,outer_ctx+0xf,recv)
+   w(u,recv-1,(0x18a7<<12)|0x500)
+   for r,val in [(r0,expect_val or 18.0),(r1,18.0),(r2,18.0),(r3,18.0)]:
+    w(u,r-1,(0x276f<<12)|0x500);ds(u,r+7,[val,val])
+   w(u,other-1,(0x1234<<12)|0x500)
+   corners=([r0,r0,r0,r0] if mode=='circular' else [r0,r1,r2,r3] if mode=='only' else [nil,r1,r2,r3] if mode=='null-key' else [r0,other,r2,r3])
+   for off,c in zip((7,0xb,0xf,0x13),corners):w(u,recv+off,c)
+   u.reg_write(regs[1],2);u.reg_write(regs[30],0x3f0000)
+   fell_back=[]
+   def radius_hook(u,pc,size,data):
+    assert u.reg_read(regs[1])==2,rcase
+    fell_back.append(pc);u.reg_write(R.UC_ARM64_REG_D0,struct.unpack('<Q',struct.pack('<d',99.0))[0])
+    u.reg_write(R.UC_ARM64_REG_PC,u.reg_read(regs[30]))
+   u.hook_add(UC_HOOK_CODE,radius_hook,begin=radius_fallback,end=radius_fallback)
+   u.emu_start(address(symbols['preview_radius']),0x3f0000,count=200)
+   got=struct.unpack('<d',struct.pack('<Q',u.reg_read(R.UC_ARM64_REG_D0)))[0]
+   if expect_val is not None:
+    assert not fell_back and abs(got-expect_val)<1e-12,(rcase,fell_back,got)
+   else:
+    assert fell_back==[radius_fallback] and abs(got-99.0)<1e-12,(rcase,fell_back,got)
+  print('PASS stretched icon Hero flight glass, BorderRadius.only/circular, Opacity safepoint, skips:',Path(planpath).name,flush=True)
  print('PASS native relocated viewport/crop, closing marker, vector ABI, compiler store replay:',Path(planpath).name,flush=True)

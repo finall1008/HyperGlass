@@ -95,6 +95,9 @@ class Catalog:
    # Theme large icon glass and its SF capture route build on preview glass
    # but depend on large icon code that launchers add and rewrite separately.
    if va in [0x1867868,0xeb93a8]:group=512
+   # Stretched icon Hero flights (such as landscape returns) share preview
+   # glass's buildDesktopIcon Stack and wrap the glass plate in Opacity.
+   if va==0x11f8778:group=1024
    control=va in [0x1a2518c,0x1c89c3c,0x1588534,0x158853c,0x1588730,0x15888a8,0x19b0f04,0x192d720]
    anchor=self.model.add(va,frames=False if control else None,control=control)
    unit=Unit(r.get('reason',hex(va)),va,data,group,False,anchor,code_ranges=[(va,va+len(data))]);self.units.append(unit)
@@ -174,9 +177,9 @@ class Catalog:
   default_text.relocations.append(Reloc(0,10,Target(0xd0eba8,self.model.add(0xd0eba8),0),0))
   span_store=0xd0fae4;span=self.unit_at(syms['span_direct'])
   span.relocations.append(Reloc(4,8,Target(span_store,self.model.add(span_store),0),0))
-  for symbol,reference in [('badge_text_replay',0x1592d58),('badge_white_pool',0x1592d4c)]:
+  for symbol,reference in [('badge_text_replay',0x1592d58),('badge_white_pool',0x1592d4c),('stretched_widget_type0',0x1be9f80),('stretched_widget_type1',0x1be9f90)]:
    pc=syms[symbol];unit=self.unit_at(pc);assert unit
-   for offset in range(0,8 if symbol=='badge_white_pool'else 4,4):
+   for offset in range(0,4 if symbol=='badge_text_replay'else 8,4):
     old=struct.unpack('<I',self.model.image.read(reference+offset,4))[0]
     unit.relocations.append(Reloc(pc+offset-unit.source,8,Target(reference+offset,self.model.add(reference+offset),0),old))
  def add_config(self):
@@ -344,11 +347,13 @@ def catalogs():
  a.add_elf(EX/'transitions/capture.elf',['.widget_spans'],4)
  a.add_elf(EX/'transitions/capture.elf',['.badge'],32)
  a.add_elf(EX/'transitions/capture.elf',['.preview_glass'],256)
+ a.add_elf(EX/'transitions/capture.elf',['.stretched_glass'],1024)
  # Two mixin copies share buildBackground's name and code shape; follow the
  # shortcut copy through _addFolderBgAnim's validated call.
  a.call_targets[0x18685e0]=0x1868cd8
- # The RepaintBoundary allocation stub has no symbol; follow its validated call.
+ # The RepaintBoundary and Opacity allocation stubs have no symbols; follow their validated calls.
  a.call_targets[0x1a89858]=0x15f1508
+ a.call_targets[0x1a8981c]=0x136d328
  # The allocation-free black text adapter writes only a fresh Color's RGB.
  for pc in [0x188cde8,0x188ce08,0x188ce24,0x188ce40]:
   value=immediate(struct.unpack('<I',a.model.image.read(pc,4))[0])
@@ -367,6 +372,12 @@ def catalogs():
  radius_call=relative_site(0x1868758,background,0x18685e0,True,(10,4))
  # The closure's own context stores: parent link and first variable.
  for pc,value in [(0x1868674,0xb),(0x1868738,0xf)]:a.constraints.append((256,relative_site(pc,radius_call,0x1868758,False,(2,2)),-1,value))
+ # Stretched icon flights pass StretchedIconLayer.borderRadius to buildBackground
+ # and wrap the glass plate in Opacity via _AnimatedIndicatorWrapperState.build.
+ for pc,value in [(0x186876c,7),(0x1868784,7),(0x1868788,0xb),(0x186878c,0xf),(0x1868790,0x13)]:
+  a.constraints.append((1024,relative_site(pc,radius_call,0x1868758,False,(2,2)),-1,value))
+ for pc,value in [(0x11f8714,-0x48),(0x11f8780,-0x28),(0x11f8544,0xf),(0x11f86f4,0xb),(0x11f8704,0xf),(0x11f87a0,0xb),(0x1be9f78,0x13),(0x1c03940,0x23),(0x14254e0,0x27),(0x136d324,-8),(0x136d300,-0x10),(0x136d32c,-0x10),(0x136d340,-8),(0x136d330,0xf),(0x136d344,0xb)]:
+  a.constraints.append((1024,a.model.add(pc,frames=False),-1,value))
  for pc,value in [(0x155ff8c,0xe15c),(0x155ff90,0x30000),(0x155ff9c,0x17)]:a.constraints.append((256,a.model.add(pc,frames=False),-1,value))
  # Preview keys: _buildIconItem's closure context holds the item controller;
  # both SF capture functions keep the controller in the frame slot read by
@@ -418,13 +429,13 @@ def catalogs():
  # rearrange the instructions that consume the result.
  for pc in [0x1199524,0x1197fc4,0x11a2c40,0x11a5f0c]:
   a.model.named_call(pc,'_ImageViewState._applyImageAlphaIfNeeded',delta=4)
- for name,group in [('ImageFilterGroup.processAll',1),('IconRenderer.renderThemed',1),('OffsetLayer._createSceneForImage',2),('IconCaptureUtil._imageToResult',2),('ShortcutIconWidget._addMessage',2),('ShortcutIconWidget.buildDesktopIcon',256),('FolderPreviewIcon._buildIconItem',256),('_RepaintBoundaryAppBar.build',256),('AppInfoModel.getcomponentNameString',2)]:
+ for name,group in [('ImageFilterGroup.processAll',1),('IconRenderer.renderThemed',1),('OffsetLayer._createSceneForImage',2),('IconCaptureUtil._imageToResult',2),('ShortcutIconWidget._addMessage',2),('ShortcutIconWidget.buildDesktopIcon',256),('FolderPreviewIcon._buildIconItem',256),('_RepaintBoundaryAppBar.build',256),('AppInfoModel.getcomponentNameString',2),('_AnimatedIndicatorWrapperState.build',1024)]:
   function=a.model.image.names[name][0];pc=function[0]+8
   grows=name=='ImageFilterGroup.processAll'
   # Adapters fabricate frames only for these functions, so only their frame
   # size is ABI. The others are entered at their own return PCs or read their
   # argument slots; their allocation size follows the current build.
-  fabricated=name in ('ShortcutIconWidget.buildDesktopIcon','_RepaintBoundaryAppBar.build','AppInfoModel.getcomponentNameString')
+  fabricated=name in ('ShortcutIconWidget.buildDesktopIcon','_RepaintBoundaryAppBar.build','AppInfoModel.getcomponentNameString','_AnimatedIndicatorWrapperState.build')
   anchor=a.model.add(pc,frames=fabricated)
   if not fabricated:
    recipe=a.model.anchors[anchor]

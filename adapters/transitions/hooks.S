@@ -650,6 +650,12 @@ preview_background_resume:
  adrp x17,preview_default_return
  add x17,x17,:lo12:preview_default_return
  cmp x16,x17
+ b.eq preview_background_store
+ ldur x16,[x29,#-0x10]
+ cmp w16,w22
+ b.eq stretched_background_resume
+ add x17,x22,#0x20
+ cmp w16,w17
  b.ne desktop_background_replay
 preview_background_store:
  stur x3,[x29,#-0x18]
@@ -666,7 +672,12 @@ preview_stack_done:
  adrp x17,preview_default_return
  add x17,x17,:lo12:preview_default_return
  cmp x16,x17
- b.ne desktop_stack_replay
+ b.eq preview_stack_boundary
+ ldur x16,[x29,#-0x10]
+ add x17,x22,#0x20
+ cmp w16,w17
+ b.eq stretched_stack_done
+ b desktop_stack_replay
 preview_stack_boundary:
  // Wrap the glass Stack in the icon's capture boundary. Re-enter
  // _RepaintBoundaryAppBar.build at its allocation with that function's
@@ -748,22 +759,31 @@ preview_radius:
  ldur d0,[x16,#7]
  b folder_radius_by_size
 preview_radius_border:
- // A large icon passes the BorderRadius of its artwork clip: four identical
- // Radius fields. Use that resolved radius directly.
+ // Large icons and stretched launch/return icons pass their BorderRadius:
+ // four non-null Radius fields of the same class (either a shared Radius
+ // from BorderRadius.circular or four distinct instances from BorderRadius.only).
+ // Keep x1 intact for the fallback tail call to folder_radius_by_type.
  ldur w17,[x16,#7]
  cmp w17,w22
  b.eq preview_radius_original
  tbz w17,#0,preview_radius_original
- ldur w0,[x16,#0xb]
- cmp w0,w17
- b.ne preview_radius_original
- ldur w0,[x16,#0xf]
- cmp w0,w17
- b.ne preview_radius_original
- ldur w0,[x16,#0x13]
- cmp w0,w17
- b.ne preview_radius_original
  add x17,x17,x28,lsl #32
+ ldur w2,[x17,#-1]
+ ubfx w2,w2,#12,#20
+ add x3,x16,#0xb
+ add x4,x16,#0x17
+preview_radius_loop:
+ ldr w0,[x3],#4
+ cmp w0,w22
+ b.eq preview_radius_original
+ tbz w0,#0,preview_radius_original
+ add x0,x0,x28,lsl #32
+ ldur w0,[x0,#-1]
+ ubfx w0,w0,#12,#20
+ cmp w0,w2
+ b.ne preview_radius_original
+ cmp x3,x4
+ b.ne preview_radius_loop
  ldur d0,[x17,#7]
  ret
 preview_radius_original:
@@ -793,3 +813,114 @@ preview_capture_window:
 preview_window_none:
  mov x3,x22
  b window_capture_none
+
+.section .stretched_glass,"ax"
+.global stretched_glass,stretched_background_resume,stretched_stack_done,stretched_widget_type0,stretched_widget_type1
+// Non-SF Hero flights (such as landscape-to-Home returns) draw cached
+// monochrome foreground bitmaps through StretchedIconLayer's CustomPaint
+// without the desktop shortcut glass. Re-enter buildDesktopIcon's Stack at
+// CustomPaint's return safepoint and wrap the glass plate in Opacity via
+// _AnimatedIndicatorWrapperState.build's allocation safepoint so glass fades
+// and rounds with the flight while widgets and unmasked large icons stay stock.
+stretched_glass:
+ stur w0,[x1,#0x1f]
+ ldur d0,[x29,#-0x48]
+ fcmp d0,#0.0
+ b.le stretched_glass_skip
+ ldur x2,[x29,#-0x28]
+ ldur w2,[x2,#0xf]
+ add x2,x2,x28,lsl #32
+ cmp w2,w22
+ b.eq stretched_glass_skip
+ ldur w3,[x2,#0xb]
+ add x3,x3,x28,lsl #32
+ cmp w3,w22
+ b.eq stretched_glass_skip
+ ldur w4,[x3,#0xb]
+ add x4,x4,x28,lsl #32
+ cmp w4,w22
+ b.eq stretched_glass_skip
+ ldur w4,[x4,#0x13]
+ add x4,x4,x28,lsl #32
+stretched_widget_type0:
+ add x16,x27,#0x24,lsl #12
+ ldr x16,[x16,#0xcc8]
+ cmp w4,w16
+ b.eq stretched_glass_skip
+stretched_widget_type1:
+ add x16,x27,#0x24,lsl #12
+ ldr x16,[x16,#0xc10]
+ cmp w4,w16
+ b.eq stretched_glass_skip
+ ldur w16,[x2,#0x23]
+ add x17,x22,#0x20
+ cmp w16,w17
+ b.ne stretched_glass_radius
+ ldur w16,[x2,#0x27]
+ cmp w16,#2
+ b.ne stretched_glass_skip
+stretched_glass_radius:
+ ldur w4,[x3,#0xf]
+ add x4,x4,x28,lsl #32
+ cmp w4,w22
+ b.eq stretched_glass_skip
+ tbz w4,#0,stretched_glass_skip
+ ldur w17,[x4,#7]
+ cmp w17,w22
+ b.eq stretched_glass_skip
+ tbz w17,#0,stretched_glass_skip
+ add x17,x17,x28,lsl #32
+ ldur w2,[x17,#-1]
+ ubfx w2,w2,#12,#20
+ add x5,x4,#0xb
+ add x6,x4,#0x17
+stretched_glass_radius_loop:
+ ldr w16,[x5],#4
+ cmp w16,w22
+ b.eq stretched_glass_skip
+ tbz w16,#0,stretched_glass_skip
+ add x16,x16,x28,lsl #32
+ ldur w16,[x16,#-1]
+ ubfx w16,w16,#12,#20
+ cmp w16,w2
+ b.ne stretched_glass_skip
+ cmp x5,x6
+ b.ne stretched_glass_radius_loop
+ mov x0,x1
+ mov x1,x4
+ adrp x30,stretched_glass_return
+ add x30,x30,:lo12:stretched_glass_return
+ stp x29,x30,[x15,#-16]!
+ mov x29,x15
+ sub x15,x15,#0x20
+ stur x0,[x29,#-8]
+ stur x22,[x29,#-0x10]
+ stur x22,[x29,#-0x18]
+ stur x22,[x29,#-0x20]
+ adrp x30,desktop_background_return
+ add x30,x30,:lo12:desktop_background_return
+ b desktop_build_background
+stretched_glass_skip:
+ b stretched_glass_continue
+stretched_background_resume:
+ ldr x16,[x29]
+ ldur d0,[x16,#-0x48]
+ fmov d1,#1.0
+ fmin d0,d0,d1
+ add x16,x22,#0x20
+ stur x16,[x29,#-0x10]
+ adrp x30,desktop_background_return
+ add x30,x30,:lo12:desktop_background_return
+ stp x29,x30,[x15,#-16]!
+ mov x29,x15
+ sub x15,x15,#0x10
+ stur x3,[x29,#-8]
+ stur d0,[x29,#-0x10]
+ adrp x30,opacity_alloc_return
+ add x30,x30,:lo12:opacity_alloc_return
+ b opacity_alloc
+stretched_stack_done:
+ mov x15,x29
+ ldp x29,x30,[x15],#16
+ mov x1,x0
+ b stretched_glass_continue

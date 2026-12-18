@@ -19,6 +19,7 @@ SECTIONS {
  .icon_retake 0x200a200 : { *(.icon_retake) }
  .icon_register 0x200a240 : { *(.icon_register) }
  .preview_glass 0x200a280 : { *(.preview_glass) }
+ .stretched_glass 0x200a600 : { *(.stretched_glass) }
  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 async_scene_return = 0x1a7efa0;
@@ -101,3 +102,7 @@ window_capture_none = 0x1c89c6c;
 large_glass_return = 0x1867868;
 large_glass_continue = 0x186786c;
 desktop_message_call = 0x1868b00;
+stretched_glass_return = 0x11f875c;
+stretched_glass_continue = 0x11f877c;
+opacity_alloc = 0x1a8981c;
+opacity_alloc_return = 0x136d32c;
