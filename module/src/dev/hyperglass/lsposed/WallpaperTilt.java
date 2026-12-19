@@ -35,6 +35,7 @@ final class WallpaperTilt implements SensorEventListener {
  private final Method owner,parentFrame,tokenUpdate,rotation,displayId,windowDisplay,keyguardLocked;
  private Method inTransition,isCollecting;private Field transitions;
  private final Field lastHScale,lastVScale,lastPosition,removed,surfaceControl;private final Method updateScale,schedule;
+ private Field shouldScale,zoomOut,minScale,maxScale;
  private Field portraitX,portraitY,portraitScale;
  private final Set<Object> windows=Collections.newSetFromMap(new WeakHashMap<>());
  private Object miuiAnimation;private Method miuiAnimating;
@@ -65,6 +66,13 @@ final class WallpaperTilt implements SensorEventListener {
   int lastRotation=-1;
   boolean wasHome,wasAnimating,pendingRefresh,needSettle;
   volatile float outX,outY,over=1f; // over: share of the overscan in effect
+
+  // Some live engines opt out of WindowManager zoom, but HyperOS still
+  // scales their surface directly on wake. Start at that zoom, not unity.
+  float scale(float base,float shift,float wakeZoom){
+   float margin=2f*shift*OVERSCAN;
+   return base*(1f+margin*over+(wakeZoom-1f)*(1f-over));
+  }
 
   void freezeOffset(){
    biasX=outX;biasY=outY;x=0f;y=0f;
@@ -232,6 +240,15 @@ final class WallpaperTilt implements SensorEventListener {
   removed=field(windowState,"mRemoved");surfaceControl=field(windowState,"mSurfaceControl");
   updateScale=method(windowState,"updateScaleIfNeeded");schedule=method(windowState,"scheduleAnimation");
   try{
+   shouldScale=field(windowState,"mShouldScaleWallpaper");
+   zoomOut=field(windowState,"mWallpaperZoomOut");
+   minScale=field(wallpaperController,"mMinWallpaperScale");
+   maxScale=field(wallpaperController,"mMaxWallpaperScale");
+  }catch(ReflectiveOperationException e){
+   maxScale=null;
+   xposed.log(Log.WARN,TAG,"Wallpaper tilt: wake zoom unavailable, using default fade");
+  }
+  try{
    portraitX=field(windowState,"mPortraitXOffset");
    portraitY=field(windowState,"mPortraitYOffset");
    portraitScale=field(windowState,"mPortraitWallpaperScale");
@@ -257,9 +274,17 @@ final class WallpaperTilt implements SensorEventListener {
    float s=shift,peak=s*side;
    int dx=(Integer)chain.getArg(0)+Math.round(state.outX*peak);
    int dy=(Integer)chain.getArg(1)+Math.round(state.outY*peak);
-   // The overscan stays while the feature is on: only the lock screen drops it
-   // (see evaluate), so returning from an app never zooms the wallpaper.
-   float scale=(Float)chain.getArg(2)*(1f+2f*s*OVERSCAN*state.over);
+   float wakeZoom=1f;
+   Object c=controller;
+   if(c!=null&&state.over<1f&&state.wasHome&&maxScale!=null&&!shouldScale.getBoolean(w)){
+    // Mirror zoomOutToScale without consuming its one-shot caller override.
+    float zoom=zoomOut.getFloat(w);
+    if(zoom>=0f&&zoom<=1f){
+     float min=minScale.getFloat(c);
+     wakeZoom=min+(maxScale.getFloat(c)-min)*(1f-zoom);
+    }
+   }
+   float scale=state.scale((Float)chain.getArg(2),s,wakeZoom);
    Object r=chain.proceed(new Object[]{dx,dy,scale});
    // HyperOS's setPortraitWallpaperOffset ignores negative dy, leaving
    // MiuiWallpaperSurfaceAnimation with a stale offset that snaps on landing.
@@ -302,7 +327,7 @@ final class WallpaperTilt implements SensorEventListener {
     Object d=owner.get(chain.getThisObject());
     if(stopped||!enabled||d==null||(Integer)id.invoke(d)!=0)return chain.proceed();
     Object[] args=chain.getArgs().toArray();
-    args[2]=(Float)args[2]*(1f+2f*shift*OVERSCAN*state.over);
+    args[2]=state.scale((Float)args[2],shift,1f);
     return chain.proceed(args);
    });
    try{

@@ -1,3 +1,11 @@
+# HyperGlass 1.0.31
+
+- 修复开启壁纸倾斜并使用动态壁纸时，解锁退出锁屏瞬间壁纸先缩回原始尺寸再重新放大的跳变问题：
+  - 部分动态壁纸引擎关闭了窗口管理器缩放（`mShouldScaleWallpaper == false`），但 HyperOS 在亮屏和解锁交接阶段仍按 `mWallpaperZoomOut` 对应比例（约 `1.05×`）直接缩放其 Surface。此前解锁后统一从 `1.00×` 起步淡入倾斜余量，导致无论桌面与锁屏共用还是分离动态壁纸，均在锁屏退出帧单帧回缩后再放大。
+  - 在 `WallpaperTilt` 中读取 `mShouldScaleWallpaper`、`mWallpaperZoomOut` 与 `mMinWallpaperScale`/`mMaxWallpaperScale`，解锁淡入阶段对未由窗口管理器缩放的动态壁纸从当前系统亮屏缩放平滑插值过渡到桌面余量，其余壁纸保持原有淡入；同步补充 `test_tilt` 三档强度回归测试。
+
+覆盖安装后重启手机。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.30
 
 - 修复横屏应用返回桌面动画过程中图标玻璃背板丢失、落位后才闪现的问题：

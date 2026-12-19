@@ -262,10 +262,40 @@ public final class test_tilt {
   check(live.applied==2,"live window continues to be reasserted");
  }
 
+ private static void testLiveWallpaperUnlock(){
+  for(float shift:WallpaperTilt.State.SHIFTS){
+   WallpaperTilt.State s=new WallpaperTilt.State();
+   float desktop=s.scale(1f,shift,1.05f);
+   near(desktop,1f+2.2f*shift,1e-6f,"configured Home margin");
+   s.lockScreen();
+   near(s.scale(1f,shift,1f),1f,1e-6f,"lock surface has no margin");
+   float last=1.05f;
+   s.onTargetChanged(true,false);
+   for(int i=0;i<120;i++){
+    int action=s.step(rotY(i<10?0.2:0),STEP_NS*(i+1),true,true,false,i<10,0,shift,SIDE);
+    if(i==10)check((action&WallpaperTilt.State.ACTION_REASSERT)!=0,"first resting matrix reapplied");
+    float scale=s.scale(1f,shift,1.05f);
+    check(Math.abs(scale-desktop)<=Math.abs(last-desktop)+1e-6f,"no reverse zoom during unlock");
+    check(Math.abs(scale-last)<0.002f,"no single-frame jump");
+    last=scale;
+    near(s.scale(1.05f,shift,1f),1.05f*s.scale(1f,shift,1f),1e-6f,"avoid double zoom");
+    if(i<24){
+     near(scale,1.05f,1e-6f,"keep live wake zoom until settle");
+     near(s.scale(1f,shift,1f),1f,1e-6f,"shared margin waits for settle");
+     near(s.outX,0f,1e-6f,"gesture ignored during unlock");
+    }
+    if(i==30)check(s.scale(1f,shift,1f)>1f&&s.scale(1f,shift,1f)<desktop,"shared margin fades");
+   }
+   near(last,desktop,1e-6f,"live margin restored");
+   near(s.scale(1f,shift,1f),desktop,1e-6f,"static margin restored");
+  }
+ }
+
  public static void main(String[] args)throws ReflectiveOperationException{
   testReturnFreezeAndHeldOffset();
   testQuickReturnAndChainedLaunch();
   testLockScreenAndRotationAndDisable();
+  testLiveWallpaperUnlock();
   testReassertSkipsStaleAndSurfacelessWindows();
   System.out.println("PASS wallpaper tilt holds exit offset across app stays, freezes through return and settle tail, thaws continuously without gesture snap, resets on lock/rotation/disable, and skips stale/surfaceless windows on reassert");
  }
