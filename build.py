@@ -10,6 +10,7 @@ import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+from PIL import Image, ImageChops
 
 ROOT=Path(__file__).resolve().parent
 MODULE=ROOT/'module'
@@ -50,13 +51,31 @@ def run(*arguments):subprocess.run(list(map(str,arguments)),check=True,env=child
 for script in ['icons/generate.py','icons/test_processor.py','transitions/generate.py','transitions/test_adapters.py','transitions/generate_engine.py','transitions/test_engine.py','widgets/generate.py','widgets/test_loader.py']:
     subprocess.run([sys.executable,str(ROOT/'adapters'/script)],check=True,env=dict(child_env,HG_ADAPTIVE='1'))
 run(sys.executable,MODULE/'adaptive/catalog.py')
+def dynamic_asset(source):
+    if source.is_dir():return b''
+    data=source.read_bytes()
+    # Layer zero is the system plate. Normalize the live and quiet artwork
+    # together, including ImageChars glyphs, without changing bindings or alpha.
+    if source.suffix!='.png' or source.parent.parent.name=='0':return data
+    rgba=Image.open(io.BytesIO(data)).convert('RGBA')
+    red,green,blue,alpha=rgba.split()
+    if not ImageChops.difference(red,green).getbbox() and not ImageChops.difference(green,blue).getbbox():
+        return data
+    # Keep shading on overlapping shapes. The flattened quiet fallback
+    # includes its own plate, so retain its full luminance range.
+    tone=rgba.convert('L')
+    if source.parent.parent.name.isdecimal():tone=tone.point(lambda x: 128+x//2)
+    output=io.BytesIO()
+    Image.merge('RGBA',(tone,tone,tone,alpha)).save(output,format='PNG')
+    return output.getvalue()
+
 asset=B/'dynamicicons'
 with zipfile.ZipFile(asset,'w',zipfile.ZIP_DEFLATED)as archive:
     for source in sorted((ROOT/'resources/dynamicicons').rglob('*')):
         name=source.relative_to(ROOT/'resources/dynamicicons').as_posix()+('/'if source.is_dir()else'')
         info=zipfile.ZipInfo(name,(2026,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED
         info.external_attr=((0o40755 if source.is_dir()else 0o100644)<<16)|(0x10 if source.is_dir()else 0)
-        archive.writestr(info,b''if source.is_dir()else source.read_bytes())
+        archive.writestr(info,dynamic_asset(source))
 (B/'assets.S').write_text('.section .rodata\n.global dynamic_start,dynamic_end\ndynamic_start:\n.incbin "'+str(asset)+'"\ndynamic_end:\n.section .note.GNU-stack,"",%progbits\n')
 common=['-O2','-DNDEBUG','-Wall','-Wextra','-Werror','-fPIC','-fvisibility=hidden','-I'+str(B),'-I'+str(MODULE/'native')]
 objects=[]

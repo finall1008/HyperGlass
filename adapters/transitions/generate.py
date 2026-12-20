@@ -50,6 +50,7 @@ linked=ELFFile(open(H/'capture.elf','rb'))
 # Private adapter sections are linked above the reference image and mapped
 # into a private range at runtime. The limits bound each section's link slot.
 limits={'.capture_root':0xac8,'.widget_helpers':0x300,'.capture_meta':0x25c,'.hooks':0xe0,'.capture_small':0x1d8,'.limit_test':0xc0,'.bridge':0x140,'.text_color':0xe4}
+limits['.source_tag']=256
 limits['.badge']=64
 limits['.preview_glass']=896
 limits['.stretched_glass']=512

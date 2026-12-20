@@ -26,7 +26,7 @@ APP_FAILURES = {
     'detached-capture-identity': 2 | P, 'workspace-scroll-layout': 2 | P,
     'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2 | P, 'badge-layout': 32, 'icon-layout': 1 | P,
     'render-themed-guard': 1 | P, 'large-icon-clip-layout': 512, 'stretched-icon-layout': 1024,
-    'preview-layout': P, 'preview-patch-renamed': P, 'sf-owner-mismatch': 2 | P,
+    'preview-layout': P, 'preview-patch-renamed': P, 'sf-owner-mismatch': 2 | P, 'sf-shared-invalid': 2 | P,
 }
 # Fixture mode -> reference anchor VAs that must resolve to their own address
 # after a rebuild-like change that keeps every feature.
@@ -34,6 +34,9 @@ APP_MIGRATIONS = {
     'preview-renamed': [0x155ff60, 0x155ff9c, 0x155ffa4],
     'preview-frame-grown': [0x155ff0c],
     'sf-helper-split': [0x155ff60, 0x1b482a8, 0x1b482dc, 0x1c89bc8, 0x1c89c1c, 0x1c89c58, 0x1c89e44, 0x1c8a2c0],
+    'widget-relabeled': [0x1588534, 0x158853c, 0x1588638, 0x1588730, 0x15888a8],
+    'widget-outlined': [0x11b854c, 0x11b8550],
+    'sf-shared': [0x1b482c0, 0x1b482dc, 0x1c89c3c, 0x1c89c58, 0x1c89e44],
     'sf-near-return': [0x1c89bc8, 0x1c8a2c0],
     'render-themed-inlined': [0x1a25604],
     'scope-close-relabeled': [0x1c887e4],
@@ -87,6 +90,13 @@ def check_plan(name, plan):
     if name in APP_MIGRATIONS:
         resolved = dict(map(tuple, plan['anchors']))
         assert all(resolved.get(va) == va for va in APP_MIGRATIONS[name]), name
+    if name == 'sf-shared':
+        anchors = dict(plan['anchors'])
+        assert (anchors[0x1b482a8], anchors[0x1c89c1c]) == (0x1b4829c, 0x1c89c18)
+        patches = {at - plan['base']: data for at, data, group in plan['patches'] if group == 2}
+        assert 0x1c89bc8 not in patches
+        assert patches[0x1b482c0] == 'e20301aa' and patches[0x1c89c3c] == '1f2003d5'
+        assert 0x1b482cc in patches and 0x1c89c48 in patches
     if name == 'render-themed-inlined':
         resolved = dict(map(tuple, plan['anchors']))
         assert resolved.get(0x1a25618) == 0x1a2561c, resolved.get(0x1a25618)

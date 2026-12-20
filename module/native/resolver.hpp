@@ -69,6 +69,7 @@ struct Resolved {
  std::vector<Patch> patches;
  uintptr_t shadow=0;size_t shadow_size=0;uint32_t ready=0;
  uint32_t adapted_widget_paths=0;
+ bool shared_icon_lookup=false;
  std::vector<uint32_t> addresses;
  std::vector<std::pair<uint32_t,uintptr_t>> adapter_pages;
  MamlRepaintLayout maml_repaint;
@@ -96,6 +97,9 @@ class Locator {
   std::vector<int64_t> resolved_;std::vector<unsigned>candidates_;
   void scan(const Anchor &anchor,uint64_t begin,uint64_t end,std::vector<uint32_t>&exact,std::vector<uint32_t>&elastic);
   void scan_renamed(const Anchor &anchor,uint64_t begin,uint64_t end,std::vector<std::pair<unsigned,uint32_t>>&scored) const;
+  bool widget_scanned_=false;
+  std::vector<Symbol> widget_owners_;
+  const std::vector<Symbol>& widget_builders();
   void append_helpers(const char*owner,std::vector<Symbol>&functions) const;
   bool matches_sequence(const Anchor&anchor,uint64_t start) const;
 };

@@ -92,7 +92,7 @@ elif mode=='preview-frame-grown':
  # read only its argument slots.
  at=offset(0x155ff0c);word=struct.unpack_from('<I',raw,at)[0];assert word==0xd101a1ef
  struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x78<<10))
-elif mode in ('sf-helper-split','sf-near-return','sf-owner-mismatch'):
+elif mode in ('sf-helper-split','sf-near-return','sf-owner-mismatch','sf-shared','sf-shared-invalid','widget-outlined'):
  def split_debug_symbol(old_name,split_va,new_name):
   debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
   shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
@@ -125,7 +125,34 @@ elif mode in ('sf-helper-split','sf-near-return','sf-owner-mismatch'):
   for pc,expected,replacement in edits:
    at=offset(pc);word=struct.unpack_from('<I',raw,at)[0];assert word==expected,(hex(pc),hex(word),hex(expected))
    struct.pack_into('<I',raw,at,replacement)
- if mode=='sf-helper-split':
+ if mode=='widget-outlined':
+  # Move the hint unbox into a direct wrapper callee. A nested text
+  # helper also contains an unrelated unbox with identical channel shifts.
+  name='_FlutterTextViewState._buildTextContent'
+  start=image.names[name][0][0];inner=start+0x80
+  split_debug_symbol(name,inner,name+'Inner')
+  struct.pack_into('<I',raw,offset(start+12),0x94000000|((inner-start-12)//4))
+ elif mode in ('sf-shared','sf-shared-invalid'):
+  # Synthesize both callers of an outlined nullable controller lookup.
+  # The short frame returns through a context, the long frame reloads
+  # the model directly. Neither uses the old inline tag dispatch.
+  getter='ShortcutIconGetxController.tryGet'
+  get=image.names[getter][0][0];helper=get+64
+  split_debug_symbol(getter,helper,'SfAnimIconCapture.findIconController')
+  def call(pc,target):return 0x94000000|(((target-pc)//4)&0x3ffffff)
+  def emit(pc,*words):struct.pack_into('<'+'I'*len(words),raw,offset(pc),*words)
+  emit(helper,call(helper,image.names['AllAppGridItem.getTagForAllApp'][0][0]),0xaa0003e1,call(helper+8,get),0xd65f03c0)
+  emit(0x1b4829c,call(0x1b4829c,helper),0xf81e03a0,0x6b16001f,0x54001160,
+       0xf85e83a2,0xb840f041,0x8b1c8021,0xf8417023,0xf100207f)
+  emit(0x1b482c8,0xb8716801)
+  emit(0x1c89bc8,0xd503201f)
+  emit(0x1c89c18,call(0x1c89c18,helper),0x928025f1,0xf8316ba0,0x6b16001f,0x54001960,
+       0x928023f1,0xf8716ba2,0xf8417041,0xf100203f)
+  emit(0x1c89c44,0xb8716801)
+  if mode=='sf-shared-invalid':
+   # Corrupt only one controller spill. Never read an unrelated frame slot.
+   emit(0x1c89c20,0xf8316ba3)
+ elif mode=='sf-helper-split':
   split_debug_symbol('SfWindowAnimImplementor.prepareIconLayers',0x1c89b70,'SfWindowAnimImplementor._extractedCaptureHelper')
   patch_words([
    (0x1c89c2c,0x928024f1,0x928025f1),
@@ -372,9 +399,8 @@ elif mode=='render-themed-guard':
  # Breaking the null guard in renderThemed must disable HG_ICON_STYLE and its dependents.
  assert struct.unpack_from('<I',raw,offset(0x1a25604))[0]==0x6b16001f
  struct.pack_into('<I',raw,offset(0x1a25604),0x6b16003f)
-elif mode=='scope-close-relabeled':
- # Inserting a named symbol between FolmeAnimationDriver._stopMultiSpringSilently
- # and the anonymous closing async helper must not break scope_close.
+elif mode in ('scope-close-relabeled','widget-relabeled'):
+ # An unrelated named function now precedes the anonymous closure.
  debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
  shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
  for i in range(shnum):
@@ -384,7 +410,8 @@ elif mode=='scope-close-relabeled':
   strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
   symtab=bytearray(inner[s[4]:s[4]+s[5]])
   ref_shndx=next(struct.unpack_from('<H',symtab,n+6)[0]for n in range(0,len(symtab),24)if struct.unpack_from('<Q',symtab,n+8)[0]==0x1c88608)
-  symtab.extend(struct.pack('<IBBHQQ',len(strtab),0x12,0,ref_shndx,0x1c886e0,0x34))
+  label=0x1588150 if mode=='widget-relabeled' else 0x1c886e0
+  symtab.extend(struct.pack('<IBBHQQ',len(strtab),0x12,0,ref_shndx,label,0x34))
   strtab.extend(b'SfAnimStrategy.dispose\0')
   sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
   str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)

@@ -266,6 +266,45 @@ static bool locate_guarded_call(const ElfImage&image,uint64_t call,uint32_t&guar
  guard_out=uint32_t(guard);resume_out=uint32_t(resume);
  return true;
 }
+const std::vector<Symbol>& Locator::widget_builders(){
+ if(widget_scanned_)return widget_owners_;
+ widget_scanned_=true;
+ auto colors=image_.named("MiuiWidgetGetxController.getPassBlurBlendColors");
+ auto glass=image_.named("MiuiWidgetContainer._buildGlassLightWrapper");
+ auto support=image_.named("BlurUtilities.isGlassMaterialSupported");
+ if(colors.size()==1&&glass.size()==1&&support.size()==1){
+  // Anonymous builders occupy gaps in the Dart symbol table. Follow the
+  // color lookup, paired material gates and wrapper in the same gap.
+  const auto&symbols=image_.symbols();
+  for(size_t i=0;i+1<symbols.size();i++){
+   const auto&s=symbols[i];
+   uint64_t start=s.value+s.size,end=symbols[i+1].value;
+   if(start>=end||!image_.executable(start,end-start))continue;
+   uint64_t color=0,exit=0;
+   for(uint64_t pc=start;pc+4<=end;pc+=4){
+    auto w=image_.word(pc);
+    if((w&0xfc000000)!=0x94000000)continue;
+    auto dest=branch_target(w,pc);
+    if(dest==colors.front().value){color=pc;exit=0;}
+    if(color&&dest==support.front().value&&pc+8<=end&&
+       (image_.word(pc-4)&0xfff8001f)==0x37200000&&(image_.word(pc+4)&0xfff8001f)==0x37200000)
+     exit=branch_target(image_.word(pc+4),pc+4);
+    if(dest!=glass.front().value||exit<=pc||exit>end)continue;
+    // The phone host clips animated and resting children inside this
+    // branch. The pad host shares the gate but has different clipping.
+    unsigned clips=0;
+    for(uint64_t at=pc+4;at+32<=exit;at+=4){
+     uint32_t test=image_.word(at);
+     if((test&0xfff80000)==0x37200000&&branch_target(test,at)==at+32&&
+        (image_.word(at+4)&0xfc000000)==0x94000000)clips++;
+    }
+    if(clips==2)widget_owners_.push_back({color,exit-color,s.name});
+   }
+  }
+ }
+ if(widget_owners_.empty())widget_owners_=image_.named("MiuiWidgetGetxController.handleClick");
+ return widget_owners_;
+}
 void Locator::append_helpers(const char*name,std::vector<Symbol>&functions) const{
  append_class_helpers(image_,name,functions);
 }
@@ -324,10 +363,19 @@ uint32_t Locator::resolve(size_t index){
      if(result>=owner.value&&result+4<=end&&image_.executable(result,4))exact.push_back(uint32_t(result));
     }
    };
-   if(a.follow_helpers)append_helpers(a.owner,functions);
-   for(size_t i=0;i<functions.size();i++){
-    if(i==owner_count&&!exact.empty())break;
-    scan_owner(functions[i]);
+   for(const auto&fn:functions)scan_owner(fn);
+   if(a.follow_helpers&&exact.empty()&&owner_count){
+    // A wrapper's direct implementation takes precedence over deeper
+    // helpers that unbox unrelated colors with the same instructions.
+    if(a.mode==Anchor::OperandSequence){
+     std::vector<Symbol> direct;
+     append_direct_callees(image_,functions,owner_count,direct);
+     for(const auto&fn:direct)if(fn.name.compare(0,strlen(a.owner),a.owner)==0)scan_owner(fn);
+    }
+    if(exact.empty()){
+     append_helpers(a.owner,functions);
+     for(size_t i=owner_count;i<functions.size();i++)scan_owner(functions[i]);
+    }
    }
    if(a.follow_helpers&&a.mode==Anchor::OperandSequence&&exact.empty()&&owner_count){
     size_t before_direct=functions.size();
@@ -395,7 +443,9 @@ uint32_t Locator::resolve(size_t index){
   if(valid)exact.push_back(uint32_t(target));
  }else if(a.mode==2||a.mode==3){
   std::set<uint64_t>destinations;for(const auto&s:image_.named(a.callee))destinations.insert(s.value);
-  auto owners=image_.named(a.owner);
+  // An unnamed widget builder is attributed to the preceding symbol in
+  // the Dart debug table. Find its new range through the host's blur calls.
+  auto owners=a.mode==2?widget_builders():image_.named(a.owner);
   auto check_range=[&](uint64_t begin,uint64_t end,bool require_neighborhood){
    for(uint64_t pc=begin;pc+4<=end;pc+=4){
     uint32_t w=image_.word(pc);if((w&0xfc000000)!=0x94000000)continue;uint64_t target=branch_target(w,pc);
@@ -419,9 +469,12 @@ uint32_t Locator::resolve(size_t index){
   if(owners.empty()||(a.mode==2&&destinations.empty()))for(const auto&segment:image_.segments())if(segment.p_flags&PF_X)check_range(segment.p_vaddr,segment.p_vaddr+segment.p_filesz,true);
  }else{
   uint64_t qualified=0;if(a.qualifier>=0){uint32_t pc=resolve(size_t(a.qualifier));if(!pc)return 0;qualified=branch_target(image_.word(pc),pc);}
-  auto functions=image_.named(a.owner,a.free_renaming);const size_t owner_count=functions.size();single_owner=owner_count==1&&!qualified;append_helpers(a.owner,functions);
+  const bool widget=!strcmp(a.owner,"MiuiWidgetGetxController.handleClick");
+  auto functions=widget?widget_builders():image_.named(a.owner,a.free_renaming);
+  const size_t owner_count=functions.size();single_owner=owner_count==1&&!qualified;
+  if(!widget)append_helpers(a.owner,functions);
   for(const auto&s:functions)if(!qualified||s.value==qualified)scan(a,s.value,image_.symbol_end(s),exact,elastic);
-  if(exact.empty()&&elastic.empty()&&!qualified&&owner_count){
+  if(!widget&&exact.empty()&&elastic.empty()&&!qualified&&owner_count){
    size_t before_private=functions.size();
    append_private_class_helpers(image_,a.owner,functions);
    for(size_t k=before_private;k<functions.size();k++)scan(a,functions[k].value,image_.symbol_end(functions[k]),exact,elastic);
@@ -923,6 +976,90 @@ static bool decode_frame_slot_anchor(const ElfImage&image,uint64_t pc,int64_t&sl
  return false;
 }
 
+// Some launchers share controller lookup between precreation and window
+// capture. Follow the successful non-null edge to the actual GlobalKey lookup.
+// The old inline tag dispatch has no call site in this layout.
+struct SharedCapture {
+ uint64_t key_calls[2]{};
+ unsigned models[2]{};
+};
+static bool shared_icon_lookup(const ElfImage&image,const Program&program,Resolved&out,SharedCapture&layout){
+ auto lookup=image.named("SfAnimIconCapture.findIconController");
+ auto get=image.named("ShortcutIconGetxController.tryGet");
+ auto element=image.named("GlobalKey._currentElement");
+ auto render=image.named("Element.findRenderObject");
+ auto capture=image.named("RenderRepaintBoundary.toImage");
+ if(lookup.size()!=1||get.size()!=1||element.size()!=1||render.size()!=1||capture.size()!=1||
+    !named_widget_call(image,lookup.front(),"AllAppGridItem.getTagForAllApp")||
+    direct_calls(image,lookup.front(),get.front().value).empty())return false;
+ auto addresses=out.addresses;
+ auto bind=[&](uint32_t source,uint64_t pc){
+  for(size_t i=0;i<program.anchor_count;i++)if(program.anchors[i].source==source){
+   if(addresses[i]&&addresses[i]!=pc)return false;
+   addresses[i]=uint32_t(pc);return true;
+  }
+  return false;
+ };
+ for(bool window:{false,true}){
+  const char*name=window?"SfWindowAnimImplementor.prepareIconLayers":"SfAnimIconCapture._buildLayersFromIconInfo";
+  auto owners=image.named(name);
+  if(owners.size()!=1)return false;
+  append_class_helpers(image,name,owners);
+  uint64_t call=0,end=0;
+  for(const auto&fn:owners)for(auto pc:direct_calls(image,fn,lookup.front().value)){
+   if(call)return false;
+   call=pc;end=fn.value+fn.size;
+  }
+  unsigned reg;int64_t slot;uint64_t len;
+  if(!call||!decode_fp_store_at(image,call+4,0,reg,slot,len))return false;
+  uint64_t guard=call+8+len;
+  if(image.word(guard-4)!=0x6b16001f)return false;
+  uint32_t cond=image.word(guard)&0xff00001f;
+  if(cond!=0x54000000&&cond!=0x54000001)return false;
+  uint64_t target=branch_target(image.word(guard),guard);
+  if(target<=guard||target>=end)return false;
+  uint64_t pc=cond==0x54000001?target:guard+4;
+  // The controller stays in x0. Accept either stack addressing form for
+  // the icon info, or a context load followed by pointer decompression.
+  if(!decode_fp_load_at(image,pc,-1,reg,slot,len)||!reg)return false;
+  pc+=len;
+  if((image.word(pc)&0xffe00fe0)==(0xb8400000|(reg<<5))){
+   reg=image.word(pc)&31;
+   if(!reg||image.word(pc+4)!=(0x8b1c8000|(reg<<5)|reg))return false;
+   pc+=8;
+  }
+  if(reg!=1&&reg!=2)return false;
+  layout.models[window]=reg;
+  uint32_t type=image.word(pc);
+  if((type&0xffffffe0)!=(0xf8417000|(reg<<5))||!(type&31)||(type&31)==reg||
+     image.word(pc+4)!=(0xf100201f|((type&31)<<5)))return false;
+  uint64_t gate=pc+8,key=gate+16;
+  if(key+32>=end||(image.word(gate)&0xff00001f)!=0x54000001||
+     branch_target(image.word(gate),gate)<=key+32||branch_target(image.word(gate),gate)>=end||
+     (image.word(gate+4)&0xffe0001f)!=0xd2800011||image.word(gate+8)!=0xb8716801||
+     image.word(gate+12)!=0x8b1c8021)return false;
+  auto calls=[&](uint64_t at,uint64_t fn){return (image.word(at)&0xfc000000)==0x94000000&&branch_target(image.word(at),at)==fn;};
+  if(!calls(key,element.front().value)||image.word(key+4)!=0x6b16001f||
+     image.word(key+8)!=0x54000061||image.word(key+12)!=0xaa1603e3||
+     image.word(key+16)!=0x14000004||image.word(key+20)!=0xaa0003e1||
+     !calls(key+24,render.front().value)||image.word(key+28)!=0xaa0003e3||image.word(key+32)!=0xaa0303e0)return false;
+  layout.key_calls[window]=key;
+  if(!bind(window?0x1c89c1c:0x1b482a8,call)||!bind(window?0x1c89c3c:0x1b482c0,gate)||
+     !bind(window?0x1c89c58:0x1b482dc,key+12)||!bind(window?0x1c89c60:0x1b482e4,key+20)||
+     !bind(window?0x1c89c6c:0x1b482f0,key+32))return false;
+  if(!window&&!bind(0x1b482c4,gate+4))return false;
+  uint64_t raster=0;
+  for(uint64_t q=key+32;q<branch_target(image.word(gate),gate);q+=4)if(calls(q,capture.front().value)){
+   if(raster)return false;
+   raster=q;
+  }
+  if(!raster||!bind(window?0x1c89e44:0x1b48494,raster+4))return false;
+ }
+ out.addresses.swap(addresses);
+ out.diagnostic+="shared SF controller lookup; ";
+ return true;
+}
+
 // A return needs the current boundary, even when the existing SF layers have
 // the same source identity. Route that case through the stock release path.
 static bool recapture_return_boundary(const ElfImage&image,uintptr_t live,std::vector<Patch>&patches){
@@ -1220,23 +1357,45 @@ static bool plan_material_scroll(const ElfImage&image,uintptr_t live,uintptr_t a
  auto scrolling=image.named("MamlVisibilitySignals.setScrolling");
  auto set_value=image.named("RxObjectMixin.value=");
  auto position=image.named("_PagePosition.page");
- if(workspace.size()!=1||scrolling.size()!=1||set_value.empty()||position.size()!=1)return false;
- // The compiler emits the anonymous page listener in the gap after this
- // named getter. Qualify the listener using its page-position call.
- auto listener=workspace.front();
- const uint64_t end=image.symbol_end(listener);
- listener.value+=listener.size;
- if(listener.value>=end||image.word(listener.value)!=0xa9bf79fd)return false;
- listener.size=end-listener.value;
- auto calls=direct_calls(image,listener,scrolling.front().value);
- auto page_calls=direct_calls(image,listener,position.front().value);
- if(calls.size()!=1||page_calls.empty()||page_calls.front()>=calls.front())return false;
- const uint64_t call=calls.front(),entry=scrolling.front().value;
- // The workspace selects a canonical bool from the page-position
- // comparison, spills it, and reloads the same value in argument x2.
- if(call<listener.value+56||image.word(call-56)!=0x910082d0||
-    image.word(call-52)!=0x9100c2d1||image.word(call-48)!=0x9a91c202||
-    image.word(call-44)!=0xf81f03a2||image.word(call-4)!=0xf85f03a2)return false;
+ if(scrolling.size()!=1||set_value.empty())return false;
+ const uint64_t entry=scrolling.front().value;
+ auto refresh=image.named("WorkspaceGetxController.refreshPageTransition");
+ uint64_t call=0;
+ if(!refresh.empty()){
+  auto state=image.named("WorkspaceGetxController.isPageInTransition");
+  refresh.erase(std::remove_if(refresh.begin(),refresh.end(),[&](const Symbol&fn){
+   return direct_calls(image,fn,entry).empty();
+  }),refresh.end());
+  if(refresh.size()!=1||state.size()!=1||!dart_frame(image,refresh.front()))return false;
+  auto reads=direct_calls(image,refresh.front(),state.front().value);
+  auto writes=direct_calls(image,refresh.front(),entry);
+  if(reads.size()!=1||writes.size()!=1||reads.front()+12!=writes.front())return false;
+  call=writes.front();
+  // The returned bool goes straight to x2, with the signal receiver
+  // reloaded from the slot in which it was saved before the getter.
+  unsigned reg;int64_t slot,saved;uint64_t len;
+  if(!decode_fp_store_at(image,call-16,0,reg,saved,len)||len!=4||
+     !decode_fp_load_at(image,call-8,1,reg,slot,len)||len!=4||slot!=saved||
+     image.word(call-4)!=0xaa0003e2)return false;
+ }else{
+  if(workspace.size()!=1||position.size()!=1)return false;
+  // The compiler emits the anonymous page listener in the gap after this
+  // named getter. Qualify the listener using its page-position call.
+  auto listener=workspace.front();
+  const uint64_t end=image.symbol_end(listener);
+  listener.value+=listener.size;
+  if(listener.value>=end||image.word(listener.value)!=0xa9bf79fd)return false;
+  listener.size=end-listener.value;
+  auto calls=direct_calls(image,listener,scrolling.front().value);
+  auto page_calls=direct_calls(image,listener,position.front().value);
+  if(calls.size()!=1||page_calls.empty()||page_calls.front()>=calls.front())return false;
+  call=calls.front();
+  // The workspace selects a canonical bool from the page-position
+  // comparison, spills it, and reloads the same value in argument x2.
+  if(call<listener.value+56||image.word(call-56)!=0x910082d0||
+     image.word(call-52)!=0x9100c2d1||image.word(call-48)!=0x9a91c202||
+     image.word(call-44)!=0xf81f03a2||image.word(call-4)!=0xf85f03a2)return false;
+ }
  const uint32_t setter=image.word(entry+84);
  const bool sets_value=(setter&0xfc000000)==0x94000000&&
   std::any_of(set_value.begin(),set_value.end(),[&](const Symbol&symbol){
@@ -1280,7 +1439,7 @@ static bool plan_material_scene(const ElfImage&image,uintptr_t live,uintptr_t ad
  return name_loads==1&&add_widget_branch(image,live,call,adapter,2,true,patches);
 }
 
-static bool plan_maml_repaint(const ElfImage&image,uintptr_t live,uintptr_t adapter,Resolved&out){
+static bool plan_maml_repaint(const ElfImage&image,uintptr_t live,uintptr_t adapter,Resolved&out,const SharedCapture*shared){
  auto keys=image.named("MamlIconCache.getGlobalKeyForTag");
  auto elements=image.named("GlobalKey._currentElement");
  auto hashes=image.named("_getHash");
@@ -1290,7 +1449,7 @@ static bool plan_maml_repaint(const ElfImage&image,uintptr_t live,uintptr_t adap
  auto controllers=image.named("ShortcutIconGetxController.get");
  auto render_objects=image.named("Element.findRenderObject");
  if(keys.size()!=1||elements.size()!=1||hashes.size()!=1||lengths.size()!=1||
-    iterators.size()!=1||strings.size()!=1||controllers.size()!=1||render_objects.size()!=1)return false;
+    iterators.size()!=1||strings.size()!=1||(!shared&&controllers.size()!=1)||render_objects.size()!=1)return false;
 
  const uint64_t key=keys.front().value,element=elements.front().value;
  const uint64_t hash=hashes.front().value,length=lengths.front().value,iterator=iterators.front().value;
@@ -1335,7 +1494,10 @@ static bool plan_maml_repaint(const ElfImage&image,uintptr_t live,uintptr_t adap
  if((tag&0xfff)!=0x5c||tag>>12==0)return false;
 
  std::vector<Patch> patches;
- for(const char*name:{"SfAnimIconCapture._buildLayersFromIconInfo","SfWindowAnimImplementor.prepareIconLayers"}){
+ if(shared){
+  for(auto key_call:shared->key_calls)
+   if(!add_widget_branch(image,live,key_call-4,adapter+8,2,true,patches))return false;
+ }else for(const char*name:{"SfAnimIconCapture._buildLayersFromIconInfo","SfWindowAnimImplementor.prepareIconLayers"}){
   auto functions=image.named(name);
   if(functions.size()!=1)return false;
   append_class_helpers(image,name,functions);
@@ -1428,7 +1590,7 @@ static void plan_preview_key(const ElfImage&image,uint64_t low,uint32_t span,Ico
 // detach the boundary from the attached icon or from the visible copy. Guard
 // the parent spill in _retakeInactiveElement, after the original lookup and
 // Widget.canUpdate check, and derive every Dart field the guard reads.
-static bool plan_icon_retake(const ElfImage&image,uintptr_t live,uintptr_t adapter,uintptr_t registration_adapter,Resolved&out){
+static bool plan_icon_retake(const ElfImage&image,uintptr_t live,uintptr_t adapter,uintptr_t registration_adapter,Resolved&out,const SharedCapture*shared){
  auto retakes=image.named("Element._retakeInactiveElement");
  auto elements=image.named("GlobalKey._currentElement");
  auto updates=image.named("Widget.canUpdate");
@@ -1439,7 +1601,7 @@ static bool plan_icon_retake(const ElfImage&image,uintptr_t live,uintptr_t adapt
  auto capture=image.named("SfAnimIconCapture._buildLayersFromIconInfo");
  auto controllers=image.named("ShortcutIconGetxController.get");
  if(retakes.size()!=1||elements.size()!=1||updates.size()!=1||widgets.size()!=1||stateless.size()!=1||
-    desktop.size()!=1||icon_build.size()!=1||capture.size()!=1||controllers.size()!=1)return false;
+    desktop.size()!=1||icon_build.size()!=1||capture.size()!=1||(!shared&&controllers.size()!=1))return false;
  const auto&retake=retakes.front();
  if(!dart_frame(image,retake)||(image.word(retake.value+8)&0xffc003ff)!=0xd10001ef)return false;
  // (this, key, newWidget) arrive in x1..x3. The prologue spills this at
@@ -1502,7 +1664,10 @@ static bool plan_icon_retake(const ElfImage&image,uintptr_t live,uintptr_t adapt
    }
   }
  };
- scan_captures(0,capture.size());
+ if(shared){
+  capture_key=uint32_t(instruction_immediate(image.word(shared->key_calls[0]-12)));
+  captures=1;
+ }else scan_captures(0,capture.size());
  if(captures==0){
   size_t before_private=capture.size();
   append_private_class_helpers(image,"SfAnimIconCapture._buildLayersFromIconInfo",capture);
@@ -1649,6 +1814,9 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  if(scene_failure)scene=SceneFrame{};
  Locator locator(image,program,scene.marks);out.addresses.resize(program.anchor_count);
  for(size_t i=0;i<program.anchor_count;i++)out.addresses[i]=locator.resolve(i);
+ SharedCapture layout;
+ bool shared_lookup=program.config_count&&shared_icon_lookup(image,program,out,layout);
+ out.shared_icon_lookup=shared_lookup;
  size_t page=size_t(sysconf(_SC_PAGESIZE));std::set<uint32_t>pages;
  for(size_t i=0;i<program.unit_count;i++)if(program.units[i].shadow){const auto&u=program.units[i];for(uint32_t at=u.source&~uint32_t(page-1),end=(u.source+u.size+page-1)&~uint32_t(page-1);at<end;at+=uint32_t(page))pages.insert(at);}
  size_t span=pages.size()*page;out.shadow_size=span;
@@ -1671,6 +1839,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
    continue;
   }
   if(c.kind==ConstraintKind::SameOwner){
+   if(shared_lookup&&program.anchors[c.left].source==0x1c89bc8)continue;
    uint32_t right=c.right>=0?out.addresses[size_t(c.right)]:0;
    uint64_t lo=left?image.owner_entry(left):0,ro=right?image.owner_entry(right):0;
    valid=lo&&lo==ro;
@@ -1696,6 +1865,15 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  for(size_t i=0;i<program.unit_count;i++){
   const auto&unit=program.units[i];uintptr_t address=unit.shadow?adapter_address(out,unit.source):(unit.anchor>=0&&out.addresses[size_t(unit.anchor)]?live+out.addresses[size_t(unit.anchor)]:0);
   locations.push_back(address);payloads.emplace_back(unit.bytes,unit.bytes+unit.size);
+  if(shared_lookup&&(unit.source==0x1c89bc8||!strcmp(unit.label,".source_tag"))){selected[i]=false;continue;}
+  // x1 becomes the capture key. Preserve the model in x2 for the
+  // repaint adapter instead of just removing the type guard.
+  if(shared_lookup&&!unit.shadow&&address&&unit.size==4){
+   for(unsigned path=0;path<2;path++)if(address==live+layout.key_calls[path]-16&&layout.models[path]==1){
+    uint32_t move=0xaa0103e2;
+    memcpy(payloads.back().data(),&move,4);
+   }
+  }
   bool wrap_unit=program.widget_wrap&&i==program.widget_wrap->unit;
   if(wrap_unit&&(ready&HG_WIDGET_COMPOUND)){selected[i]=false;continue;}
   if(unit.guard>=0){
@@ -1822,13 +2000,13 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
     if(!strcmp(unit.label,".icon_retake"))icon_retake=adapter_address(out,unit.source);
     if(!strcmp(unit.label,".icon_register"))icon_register=adapter_address(out,unit.source);
    }
-   if(!repaint||!plan_maml_repaint(image,live,repaint,out)){
+   if(!repaint||!plan_maml_repaint(image,live,repaint,out,shared_lookup?&layout:nullptr)){
     ready&=~2u;out.diagnostic+="MAML repaint registry or SF capture ABI unresolved; ";
    }else if(!material_scene||!plan_material_scene(image,live,material_scene,out.patches)){
     ready&=~2u;out.diagnostic+="material scene signal ABI unresolved; ";
    }else if(!material_scroll||!plan_material_scroll(image,live,material_scroll,out.patches)){
     ready&=~2u;out.diagnostic+="workspace scroll signal ABI unresolved; ";
-   }else if(!icon_retake||!icon_register||!plan_icon_retake(image,live,icon_retake,icon_register,out)){
+   }else if(!icon_retake||!icon_register||!plan_icon_retake(image,live,icon_retake,icon_register,out,shared_lookup?&layout:nullptr)){
     // Without the guards, Hero flight copies keep stock GlobalKey reparenting.
     out.icon_retake={};out.diagnostic+="icon boundary GlobalKey guard unresolved; ";
    }

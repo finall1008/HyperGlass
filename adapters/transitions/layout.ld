@@ -20,6 +20,7 @@ SECTIONS {
  .icon_register 0x200a240 : { *(.icon_register) }
  .preview_glass 0x200a280 : { *(.preview_glass) }
  .stretched_glass 0x200a600 : { *(.stretched_glass) }
+ .source_tag 0x200a800 : { *(.source_tag) }
  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 async_scene_return = 0x1a7efa0;

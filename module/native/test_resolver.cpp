@@ -19,6 +19,7 @@ int main(int argc,char**argv){
   fprintf(f,"],\"adapters\":[");bool first=true;
   for(size_t i=0;i<program.unit_count;i++){
    const auto&u=program.units[i];if(!u.shadow||!(result.ready&u.group))continue;
+   if(result.shared_icon_lookup&&!strcmp(u.label,".source_tag"))continue;
    if(program.widget_wrap&&i==program.widget_wrap->unit&&!(result.adapted_widget_paths&HG_WIDGET_COMPOUND))continue;
    if(u.guard>=0&&(result.addresses[size_t(u.guard)]!=0)!=u.when_guard_matches)continue;
    fprintf(f,"%s[%u,%llu,\"",first?"":",",u.source,(unsigned long long)(hg::adapter_address(result,u.source)));hex(f,reinterpret_cast<const uint8_t*>(hg::adapter_address(result,u.source)),u.size);fprintf(f,"\",%u]",u.group);first=false;

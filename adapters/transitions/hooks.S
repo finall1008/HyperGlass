@@ -322,7 +322,7 @@ android_background:
 android_background_original:
  ldur w2,[x1,#0xb]
  b android_background_continue
-.section .capture_root,"ax"
+.section .source_tag,"ax"
 .global source_controller_tag,source_tag_hero
 source_controller_tag:
  // Resolve recommendation copies by their flight identity. Other containers
@@ -371,6 +371,7 @@ source_tag_compare:
  stur x1,[x29,#-0x18]
  stur x3,[x29,#-0x10]
  b source_tag_tail
+.section .capture_root,"ax"
 // Offscreen layers on the capture path would hide the wallpaper from the
 // target's backdrop sampling (gesture return fades and tints the workspace).
 .global capture_color_filter,capture_shader_mask,capture_opacity

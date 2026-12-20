@@ -270,7 +270,7 @@ def widget_anchors(model):
  # sequence. Register assignments may move together, including into a helper.
  argb_masks=(0xfffffc00,0xffffffe0,0xfffffc00,0xffe00fe0,0xfffffc00,0xfffffc00,0xffe00fe0,0xfffffc00,0xffe00fe0)
  argb_relations=((0,5,1,0),(0,5,2,5),(0,0,2,0),(0,0,3,0),(0,0,4,5),(0,0,5,5),(0,0,7,5),(5,0,6,0),(7,0,8,0))
- for store,prologue,helper in [(0x105ca20,False,True),(0xd0ebb0,True,False),(0x11b854c,False,False)]:
+ for store,prologue,helper in [(0x105ca20,False,True),(0xd0ebb0,True,False),(0x11b854c,False,True)]:
   masks=argb_masks;relations=argb_relations;start=store-12
   if prologue:
    start-=12
@@ -341,7 +341,7 @@ def catalogs():
  snapshot_anchors(a.model)
  a.add_elf(EX/'icons/processor.elf',['.text.helper','.text'],1)
  a.add_elf(EX/'transitions/boundary.elf',['.message','.selector','.initialize'],2,physical=(0x1868e9c,))
- a.add_elf(EX/'transitions/capture.elf',['.capture_root','.hooks','.capture_small','.limit_test','.maml_repaint'],2)
+ a.add_elf(EX/'transitions/capture.elf',['.capture_root','.source_tag','.hooks','.capture_small','.limit_test','.maml_repaint'],2)
  a.add_elf(EX/'transitions/capture.elf',['.material_scene','.material_scroll','.detached_capture','.icon_retake','.icon_register'],2)
  a.add_elf(EX/'transitions/capture.elf',['.text_color','.widget_helpers'],4)
  a.add_elf(EX/'transitions/capture.elf',['.widget_spans'],4)
