@@ -74,7 +74,7 @@ CI 不连接真机。Android 原生并发、页保护、GPU 所有权与设备�
 
 ## 许可与参考
 
-第三方许可随 APK 打包，源文件保存在 `module/third_party`。
+本项目源码采用 [MITNC-1.0](LICENSE) 许可。第三方许可随 APK 打包，源文件保存在 `module/third_party`。
 
 - [MiuiBackGestureHook](https://github.com/wxxsfxyzm/MiuiBackGestureHook)：HYOS 加载链和 native hook 研究。
 - [HyperOS4SwipeGate](https://github.com/PzHown/HyperOS4SwipeGate)：ARM64 定位与代码页保护；改编部分使用 MIT 许可。
