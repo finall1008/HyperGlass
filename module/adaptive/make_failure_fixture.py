@@ -480,5 +480,18 @@ elif mode=='stretched-icon-layout':
  frame=image.names['_AnimatedIndicatorWrapperState.build'][0][0]+8
  at=offset(frame);word=struct.unpack_from('<I',raw,at)[0];assert word&0xffc003ff==0xd10001ef
  struct.pack_into('<I',raw,at,(word&~(4095<<10))|(0x20<<10))
+elif mode=='sf-eligible-spilled':
+ # Simulate 1052's isSfEligibleIcon: class-id spill before the early range
+ # check, longer guard after tbnz, wider class range (#0xc), and class-id
+ # reload at the irregular-icon join block.
+ assert struct.unpack_from('<I',raw,offset(0xeb92f4))[0]==0xd34c7c21
+ struct.pack_into('<I',raw,offset(0xeb92f4),0xf81f83a1) # stur x1, [x29, #-8]
+ assert struct.unpack_from('<I',raw,offset(0xeb930c))[0]==0x372000a2
+ struct.pack_into('<I',raw,offset(0xeb930c),0x372000c2) # tbnz w2, #4, +0x18
+ body=list(struct.unpack_from('<6I',raw,offset(0xeb93b8)))
+ assert body[1]==0xf1002e1f and (body[4]&0xfc000000)==0x94000000
+ body[1]=0xf100321f # cmp x16, #0xc
+ body[4]=0x94000000|(((branch_target(body[4],0xeb93c8)-0xeb93cc)>>2)&0x3ffffff)
+ struct.pack_into('<7I',raw,offset(0xeb93b8),0xf85f83a1,*body) # ldur x1, [x29, #-8] + shifted guard
 else:raise ValueError(mode)
 Path(sys.argv[3]).write_bytes(raw);print('Created',mode,'feature isolation fixture',flush=True)

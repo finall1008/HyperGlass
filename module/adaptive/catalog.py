@@ -300,11 +300,11 @@ def widget_anchors(model):
 
 def snapshot_anchors(model):
  # The early class guard and the legacy bitmap flag both reject to the
- # geometry checks. Only register roles and the local branch shape matter.
- model.operand_sequence(0xeb9300,0xeb92f0,
-  (0xfffffc00,0xfffffc00,0xff800000,0xffc0001f,0xffffffff,
-   0xffe00c00,0xfffffc00,0xffffffe0,*([0xffffffff]*4),0xfffffc00),
-  ((0,0,1,5),(1,0,2,5),(2,0,3,5),(0,5,5,5),(5,0,6,5),(6,0,7,0),(0,5,12,5)))
+ # geometry checks. Match the class-range branch and compressed-bool test
+ # without fixing surrounding spills, extra guards, or branch distances.
+ model.operand_sequence(0xeb9300,0xeb92f8,
+  (0xff800000,0xffc0001f,0xff00001f,0xffe00c00,0xfffffc00,0xfff80000),
+  ((0,0,1,5),(3,0,4,5),(4,0,5,0)))
  # Find the one-cell decision and the positive exit from the final
  # dispatcher separately. Other geometry checks can appear between them.
  one_cell=((0xffffffe0,0xfffffc1f,0xffffffff,0xfffffc00,0xfffffc1f,
@@ -313,7 +313,10 @@ def snapshot_anchors(model):
  # Large icons leave the span check at its shared rejection and continue at
  # the one-cell branch's original destination, the irregular-artwork guard.
  for pc in (0xeb93a4,0xeb93a8):model.operand_sequence(pc,0xeb9384,*one_cell)
- model.branch_destination(0xeb93b8,0xeb93a4,0,(0,6))
+ irreg=model.branch_destination(0xeb93b8,0xeb93a4,0,(0,6))
+ a=model.anchors[irreg]
+ a.masks=(0xff800000,0xffc0001f,0xff00001f,0xffe0ffff,0xfc000000,0xfff8001f)
+ a.relations=((0,0,1,5),)
  model.operand_sequence(0xeb940c,0xeb93e4,
   (0xfffffc00,0xfffffc00,0xff80001f,*([0xffffffff]*11)),
   ((0,0,1,5),(1,0,2,5)))

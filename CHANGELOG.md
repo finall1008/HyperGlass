@@ -1,3 +1,10 @@
+# HyperGlass 1.0.33
+
+- 适配系统桌面 8.01.03.1052，修复返回桌面动画过程中图标玻璃背板丢失，以及大文件夹内图标缺少玻璃背板的问题。
+- 改进 `SfAnimDelegate.isSfEligibleIcon` 自动适配，收敛类范围与 legacy 标志检查的匹配核心，不再绑定前后栈槽溢出、附加开关判断与分支跳转距离；`BranchDestination` 允许在目标入口跳过 Dart 帧槽读回指令后再校验序列，并补充 `sf-eligible-spilled` 回归测试样本。
+
+覆盖安装模块后重新加载系统桌面。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.32
 
 - 适配系统桌面 8.01.03.1383，修复部分 Android 和 MAML 小组件失去玻璃效果或单色显示的问题。

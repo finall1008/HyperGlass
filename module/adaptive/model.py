@@ -335,7 +335,19 @@ class Model:
      self.private_helpers(target,a.owner,owners)
     for owner in owners:
      lo,hi=target.extent(owner)
-     if lo<=branch<hi and lo<=start and start+4*len(a.values)<=hi and all((x&m)==(y&m)for x,y,m in zip(words(target.read(start,4*len(a.values))),a.values,a.masks)):cache[index]=dest
+     if not (lo<=branch<hi and lo<=start):continue
+     def matches_at(at):
+      if at+4*len(a.values)>hi:return False
+      seq=words(target.read(at,4*len(a.values)))
+      return all((x&m)==(y&m)for x,y,m in zip(seq,a.values,a.masks))and all(((seq[l]>>ls)&31)==((seq[r]>>rs)&31)for l,ls,r,rs in a.relations)
+     matched=matches_at(start)
+     if not matched and a.mode==BRANCH_DESTINATION and a.before==0:
+      scan=start
+      for _ in range(2):
+       if scan+4>hi or (words(target.read(scan,4))[0]&0xffe00fe0)!=0xf84003a0:break
+       scan+=4
+       if matches_at(scan):matched=True;break
+     if matched:cache[index]=dest
    return cache[index]
   if a.mode==5:
    marker=self.resolve(target,a.dependency,cache)

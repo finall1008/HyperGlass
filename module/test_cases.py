@@ -41,6 +41,7 @@ APP_MIGRATIONS = {
     'render-themed-inlined': [0x1a25604],
     'scope-close-relabeled': [0x1c887e4],
     'large-icon-clip-split': [],
+    'sf-eligible-spilled': [0xeb9300, 0xeb93a4, 0xeb93a8, 0xeb93b8],
 }
 ENGINE_FAILURES = ('engine-layout', 'frame-info-layout', 'frame-info-matrix-offset', 'glass-cache-layout', 'engine-hook-signature', 'engine-try-get-non-scalar', 'engine-consensus-conflict')
 # Engine fixture mode -> impeller::Context & BlitPass slots the resolver must decode.

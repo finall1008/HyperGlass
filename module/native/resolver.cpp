@@ -403,7 +403,18 @@ uint32_t Locator::resolve(size_t index){
    if(!has_pc&&owner_count)append_private_class_helpers(image_,a.owner,owners);
    for(const auto&owner:owners){
     uint64_t end=image_.symbol_end(owner);
-    if(pc>=owner.value&&pc<end&&start>=owner.value&&start+size_t(a.count)*4<=end&&matches_sequence(a,start))exact.push_back(uint32_t(dest));
+    if(pc<owner.value||pc>=end||start<owner.value)continue;
+    uint64_t scan=start;
+    bool matched=scan+size_t(a.count)*4<=end&&matches_sequence(a,scan);
+    if(!matched&&a.mode==Anchor::BranchDestination&&a.before==0){
+     // A spilled value (such as the class ID) may be reloaded from a Dart
+     // frame slot at the join block before the guarded sequence runs.
+     for(unsigned skip=0;skip<2&&scan+4<=end&&(image_.word(scan)&0xffe00fe0)==0xf84003a0;skip++){
+      scan+=4;
+      if(scan+size_t(a.count)*4<=end&&matches_sequence(a,scan)){matched=true;break;}
+     }
+    }
+    if(matched)exact.push_back(uint32_t(dest));
    }
   }
  }else if(a.mode==5){
