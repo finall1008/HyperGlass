@@ -1814,6 +1814,324 @@ static bool locate_overlay_tracker(const ElfImage&image,uintptr_t live,Resolved:
  out={live+uintptr_t(paint.value),live+uintptr_t(preroll.value),live+uintptr_t(children.value),state_offset,visible_offset,uint32_t(bounds)};
  return true;
 }
+static bool plan_badge_monochrome(const ElfImage&image,uintptr_t live,const BadgePlan&plan,
+                                  uintptr_t badge_base,std::vector<uint8_t>&payload,std::vector<Patch>&out,
+                                  std::string&diagnostic){
+ auto fail=[&](const char*msg){diagnostic+=std::string("badge monochrome: ")+msg+"; ";return false;};
+ if(!badge_base||payload.size()<std::max<size_t>(plan.text_branch+4,plan.bg_branch+4))return fail("adapter payload missing");
+
+ // Validate Paint.color= writes float32 (r, g, b, 1-a) at Paint._data + {4, 8, 0xc, 0x10}.
+ auto paint_setters=image.named("Paint.color=");
+ if(paint_setters.size()!=1||!dart_frame(image,paint_setters.front()))return fail("Paint.color= unresolved");
+ const auto&paint_setter=paint_setters.front();
+ const uint64_t ps_start=paint_setter.value,ps_end=image.symbol_end(paint_setter);
+ std::vector<std::pair<uint64_t,uint32_t>> float_stores;
+ for(uint64_t pc=ps_start;pc+4<=ps_end;pc+=4){
+  uint32_t w=image.word(pc);
+  if((w&0xffe0fc00)!=0xbc206800)continue; // str sT, [xBuf, xOff]
+  unsigned st=w&31,buf=(w>>5)&31,off=(w>>16)&31;
+  bool has_fcvt=false,has_buf=false;int64_t imm=-1;
+  for(uint64_t q=pc>ps_start+24?pc-24:ps_start;q<pc;q+=4){
+   uint32_t p=image.word(q);
+   if((p&0xfffffc00)==0x1e624000&&(p&31)==st)has_fcvt=true;
+   if((p&0xfffffc00)==0xf8407000&&(p&31)==buf)has_buf=true;
+   if((p&0xffc00000)==0x91000000&&(p&31)==off)imm=(p>>10)&0xfff;
+  }
+  if(has_fcvt&&has_buf&&imm>=0)float_stores.emplace_back(pc,uint32_t(imm));
+ }
+ if(float_stores.size()!=4||float_stores[0].second!=4||float_stores[1].second!=8||
+    float_stores[2].second!=0xc||float_stores[3].second!=0x10)return fail("Paint._data float layout changed");
+ bool has_inv_alpha=false;
+ for(uint64_t pc=float_stores[2].first+4;pc+8<=float_stores[3].first;pc+=4){
+  uint32_t w0=image.word(pc),w1=image.word(pc+4);
+  if((w0&0xffffffe0)==0x1e6e1000&&(w1&0xffe0fc00)==0x1e603800&&((w1>>5)&31)==(w0&31)){has_inv_alpha=true;break;}
+ }
+ if(!has_inv_alpha)return fail("Paint._data inverted alpha check failed");
+
+ // Locate _MessageBoxPainter.getColorPaint's style store (Paint._data + 0x1c) after Paint.color=.
+ auto getters=image.named("_MessageBoxPainter.getColorPaint");
+ if(getters.size()!=1||!dart_frame(image,getters.front()))return fail("getColorPaint unresolved");
+ const auto&getter=getters.front();
+ auto color_calls=direct_calls(image,getter,paint_setter.value);
+ if(color_calls.size()!=1)return fail("getColorPaint Paint.color= call missing or ambiguous");
+ const uint64_t gp_end=image.symbol_end(getter);
+ uint64_t bg_site=0;unsigned bg_buf=32,bg_off=32;
+ for(uint64_t pc=color_calls.front()+4;pc+4<=gp_end;pc+=4){
+  uint32_t w=image.word(pc);
+  if((w&0xffe0fc1f)!=0xb820681f)continue; // str wzr, [xBuf, xOff]
+  unsigned buf=(w>>5)&31,off=(w>>16)&31;
+  if(buf>=29||off>=29||buf==off||buf==16||buf==17||off==16||off==17)continue;
+  bool has_off=false,has_buf=false;
+  for(uint64_t q=pc>color_calls.front()+12?pc-12:color_calls.front()+4;q<pc;q+=4){
+   uint32_t p=image.word(q);
+   if((p&0xfffffc1f)==(0x91007000u|off))has_off=true; // add xOff, xBase, #0x1c
+   if((p&0xfffffc1f)==(0xf8407000u|buf))has_buf=true; // ldur xBuf, [xData, #7]
+  }
+  if(!has_off||!has_buf)continue;
+  if(bg_site)return fail("getColorPaint style store ambiguous");
+  bg_site=pc;bg_buf=buf;bg_off=off;
+ }
+ if(!bg_site)return fail("getColorPaint style store unresolved");
+
+ // Validate Color 48-byte layout, header tag and TLAB top via Color.withAlpha.
+ auto with_alphas=image.named("Color.withAlpha");
+ if(with_alphas.size()!=1||!dart_frame(image,with_alphas.front()))return fail("Color.withAlpha unresolved");
+ const auto&with_alpha=with_alphas.front();
+ const uint64_t wa_end=image.symbol_end(with_alpha);
+ uint64_t alloc_call=0;uint32_t color_tag=0,tlab_top=0;
+ for(uint64_t pc=with_alpha.value;pc+4<=wa_end;pc+=4){
+  uint32_t w=image.word(pc);
+  if((w&0xfc000000)!=0x94000000)continue;
+  uint64_t stub=branch_target(w,pc);
+  if(!image.executable(stub,12))continue;
+  uint32_t w0=image.word(stub),w1=image.word(stub+4),w2=image.word(stub+8);
+  if((w0&0xffe0001f)!=0xd2800002||(w1&0xffe0001f)!=0xf2a00002||(w2&0xfc000000)!=0x14000000)continue;
+  uint32_t tag=uint32_t(((w0>>5)&0xffff)|(((w1>>5)&0xffff)<<16));
+  if((tag&0xff)!=0x1c||((tag>>8)&0xf)!=3)continue;
+  uint64_t alloc=branch_target(w2,stub+8);
+  if(!image.executable(alloc,12)||image.word(alloc)!=0xd3482c44||image.word(alloc+4)!=0xd37cec84||
+     (image.word(alloc+8)&0xffc07fff)!=0xa9401740)continue;
+  uint32_t top=((image.word(alloc+8)>>15)&0x7f)*8;
+  if(!top||top>0x3f8||(top%8)!=0)continue;
+  if(alloc_call)return fail("Color.withAlpha allocation ambiguous");
+  alloc_call=pc;color_tag=tag;tlab_top=top;
+ }
+ if(!alloc_call)return fail("Color allocation stub or TLAB offset unresolved");
+ bool has_cs=false;std::vector<uint32_t> channel_offs;
+ for(uint64_t pc=alloc_call+4;pc+4<=wa_end;pc+=4){
+  uint32_t w=image.word(pc);
+  if((w&0xffe00fe0)==0xb8000000){
+   int64_t off=instruction_immediate(w);
+   if(off==0x27)has_cs=true;
+   else return fail("Color.withAlpha unexpected word store");
+  }else if((w&0xffe00fe0)==0xfc000000){
+   int64_t off=instruction_immediate(w);
+   if(off<0)return fail("Color.withAlpha negative double store");
+   channel_offs.push_back(uint32_t(off));
+  }
+ }
+ if(!has_cs||channel_offs.size()!=4||channel_offs[0]!=7||channel_offs[1]!=0xf||
+    channel_offs[2]!=0x17||channel_offs[3]!=0x1f)return fail("Color field layout changed");
+
+ // Validate TextStyle.color sits at compressed offset +0xb via TextStyle.getTextStyle.
+ auto get_styles=image.named("TextStyle.getTextStyle");
+ auto fallbacks=image.named("TextStyle.fontFamilyFallback");
+ if(get_styles.size()!=1||fallbacks.empty()||!dart_frame(image,get_styles.front()))return fail("TextStyle.getTextStyle unresolved");
+ const auto&get_style=get_styles.front();
+ std::vector<uint64_t> fb_calls;
+ for(const auto&fb:fallbacks){
+  auto hits=direct_calls(image,get_style,fb.value);
+  fb_calls.insert(fb_calls.end(),hits.begin(),hits.end());
+ }
+ if(fb_calls.size()!=1)return fail("TextStyle.fontFamilyFallback edge missing");
+ unsigned tmp_reg=0;int64_t this_slot=0;uint64_t tmp_len=0;
+ bool has_this_slot=false;
+ for(uint64_t pc=get_style.value+8;pc+4<=get_style.value+32;pc+=4){
+  if(decode_fp_store_at(image,pc,1,tmp_reg,this_slot,tmp_len)){has_this_slot=true;break;}
+ }
+ if(!has_this_slot)return fail("TextStyle.getTextStyle receiver slot unresolved");
+ bool color_off_ok=false;
+ for(uint64_t pc=get_style.value+12;pc+12<=fb_calls.front();pc+=4){
+  unsigned this_reg=0;int64_t slot=0;uint64_t len=0;
+  if(!decode_fp_load_at(image,pc,-1,this_reg,slot,len)||slot!=this_slot)continue;
+  for(uint64_t q=pc+len;q+8<=std::min(fb_calls.front(),pc+len+16);q+=4){
+   uint32_t w0=image.word(q),w1=image.word(q+4);
+   if((w0&0xffe00c00)==0xb8400000&&((w0>>5)&31)==this_reg){
+    unsigned dst=w0&31;
+    color_off_ok=(instruction_immediate(w0)==0xb&&w1==(0x8b1c8000u|(dst<<5)|dst));
+    break;
+   }
+  }
+  if(color_off_ok)break;
+ }
+ if(!color_off_ok)return fail("TextStyle.color offset +0xb unproven");
+
+ // Locate _MessageBoxPainter._drawText's unique TextStyle.copyWith call + return spill.
+ auto draws=image.named("_MessageBoxPainter._drawText");
+ auto copies=image.named("TextStyle.copyWith");
+ if(draws.size()!=1||copies.size()!=1||!dart_frame(image,draws.front()))return fail("_MessageBoxPainter._drawText unresolved");
+ auto copy_calls=direct_calls(image,draws.front(),copies.front().value);
+ if(copy_calls.size()!=1)return fail("_drawText TextStyle.copyWith call missing or ambiguous");
+ uint64_t text_site=copy_calls.front()+4;
+ unsigned text_reg=0;int64_t text_slot=0;uint64_t text_len=0;
+ if(!decode_fp_store_at(image,text_site,0,text_reg,text_slot,text_len)||(text_len!=4&&text_len!=8))
+  return fail("_drawText TextStyle return spill unresolved");
+
+ auto put=[&](uint16_t off,uint32_t w){memcpy(payload.data()+off,&w,4);};
+ uint32_t text_ret=0,bg_ret=0;
+ if(!encode_relative(0x14000000,badge_base+plan.text_branch,live+text_site+text_len,1,text_ret)||
+    !encode_relative(0x14000000,badge_base+plan.bg_branch,live+bg_site+4,1,bg_ret))
+  return fail("adapter branch out of range");
+ put(plan.color_tag,0xd2800010u|((color_tag&0xffffu)<<5));
+ put(plan.color_tag+4,0xf2a00010u|(((color_tag>>16)&0xffffu)<<5));
+ put(plan.tlab_load,0xa9400f42u|((tlab_top/8)<<15));
+ put(plan.tlab_store,0xf9000351u|((tlab_top/8)<<10));
+ put(plan.text_replay,image.word(text_site));
+ put(plan.text_replay+4,text_len==8?image.word(text_site+4):0xd503201fu);
+ put(plan.text_branch,text_ret);
+ put(plan.bg_replay,image.word(bg_site));
+ put(plan.bg_addr,0x8b000010u|(bg_off<<16)|(bg_buf<<5));
+ put(plan.bg_branch,bg_ret);
+ std::vector<Patch> patches;
+ if(!add_widget_branch(image,live,text_site,badge_base+plan.text_entry,32,false,patches)||
+    !add_widget_branch(image,live,bg_site,badge_base+plan.bg_entry,32,false,patches))
+  return fail("patch branch out of range");
+ out.insert(out.end(),patches.begin(),patches.end());
+ return true;
+}
+
+static bool is_dart_value_reg(unsigned reg){
+ return reg<29&&reg!=15&&reg!=16&&reg!=17&&reg!=18&&reg!=21&&reg!=22&&reg!=26&&reg!=27&&reg!=28;
+}
+static bool is_control_or_pcrel(uint32_t w){
+ if((w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000||
+    (w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000||
+    (w&0xfe1ffc1f)==0xd61f0000||(w&0xfffffc1f)==0xd63f0000||
+    (w&0x1f000000)==0x10000000||(w&0x3b000000)==0x18000000)return true;
+ if((w&0x1fe00000)==0x1a000000||(w&0x1fe00000)==0x1a400000||(w&0x1fe00000)==0x1a800000)return true;
+ return false;
+}
+struct PreviewJoin {
+ uint64_t safepoint=0,join=0;
+ unsigned in_reg=0;
+ uint32_t join_word=0;
+};
+static bool decode_preview_join(const ElfImage&image,uint64_t begin,uint64_t end,uint64_t call_pc,PreviewJoin&out){
+ if(call_pc<begin||call_pc+8>end)return false;
+ const uint64_t safepoint=call_pc+4;
+ auto writes_gp=[](uint32_t w,unsigned target){
+  Roles r=roles(w);if(!r.known)return false;
+  for(unsigned i=0;i<r.writes;i++)if(r.write[i].bank==0&&((w>>r.write[i].shift)&31)==target)return true;
+  return false;
+ };
+ auto has_incoming_cond_branch=[&](uint64_t target){
+  for(uint64_t pc=begin;pc<call_pc;pc+=4){
+   uint32_t w=image.word(pc);
+   if(((w&0xff000010)==0x54000000||(w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000)&&branch_target(w,pc)==target)return true;
+  }
+  return false;
+ };
+ auto validate_alt=[&](uint64_t alt_begin,uint64_t alt_end,unsigned reg){
+  if(alt_begin>=alt_end||alt_end-alt_begin>64)return false;
+  bool wrote=false;
+  for(uint64_t pc=alt_begin;pc<alt_end;pc+=4){
+   uint32_t w=image.word(pc);
+   if((w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000||
+      (w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000||
+      (w&0xfe1ffc1f)==0xd61f0000||(w&0xfffffc1f)==0xd63f0000)return false;
+   if(writes_gp(w,reg))wrote=true;
+  }
+  return wrote;
+ };
+ uint32_t w1=image.word(safepoint);
+ unsigned in_reg=0;uint64_t join=0;
+ if((w1&0xfc000000)==0x14000000){
+  in_reg=0;join=branch_target(w1,safepoint);
+  if(join<safepoint+8||join>=end||!validate_alt(safepoint+4,join,in_reg))return false;
+ }else if((w1&0xffffffe0)==0xaa0003e0&&is_dart_value_reg(w1&31)&&safepoint+8<=end){
+  in_reg=w1&31;
+  uint32_t w2=image.word(safepoint+4);
+  if((w2&0xfc000000)==0x14000000){
+   join=branch_target(w2,safepoint+4);
+   if(join<safepoint+12||join>=end||!validate_alt(safepoint+8,join,in_reg))return false;
+  }else if(has_incoming_cond_branch(safepoint+4)){
+   join=safepoint+4;
+  }else return false;
+ }else if(has_incoming_cond_branch(safepoint)){
+  in_reg=0;join=safepoint;
+ }else return false;
+ if(join+4>end)return false;
+ uint32_t jw=image.word(join);
+ if(is_control_or_pcrel(jw))return false;
+ Roles r=roles(jw);
+ if(!r.known)return false;
+ const uint32_t allowed_reads=(1u<<in_reg)|(1u<<15)|(1u<<21)|(1u<<22)|(1u<<26)|(1u<<27)|(1u<<28)|(1u<<29)|(1u<<31);
+ const uint32_t forbidden_writes=(1u<<in_reg)|(1u<<15)|(1u<<16)|(1u<<17)|(1u<<18)|(1u<<21)|(1u<<22)|(1u<<26)|(1u<<27)|(1u<<28)|(1u<<29)|(1u<<30)|(1u<<31);
+ for(unsigned i=0;i<r.reads;i++)if(r.read[i].bank!=0||!(allowed_reads&(1u<<((jw>>r.read[i].shift)&31))))return false;
+ for(unsigned i=0;i<r.writes;i++)if(r.write[i].bank==0&&(forbidden_writes&(1u<<((jw>>r.write[i].shift)&31))))return false;
+ out={safepoint,join,in_reg,jw};
+ return true;
+}
+
+static bool plan_preview_glass(const ElfImage&image,uintptr_t live,const PreviewPlan&plan,
+                               uint32_t context_slot_pc,uintptr_t preview_base,
+                               std::vector<uint8_t>&payload,std::vector<Patch>&out,std::string&diagnostic){
+ auto fail=[&](const char*msg){diagnostic+=std::string("folder preview glass: ")+msg+"; ";return false;};
+ if(!context_slot_pc||!preview_base||payload.size()<size_t(plan.default_return_slot)+8||payload.size()<size_t(plan.pair_return_slot)+8)
+  return fail("adapter payload or context slot missing");
+ auto owners=image.named("FolderPreviewIcon._buildIconItem");
+ const size_t owner_count=owners.size();
+ append_class_helpers(image,"FolderPreviewIcon._buildIconItem",owners);
+ auto find_owner=[&](size_t begin)->const Symbol*{
+  for(size_t i=begin;i<owners.size();i++)
+   if(context_slot_pc>=owners[i].value&&context_slot_pc<image.symbol_end(owners[i]))return &owners[i];
+  return nullptr;
+ };
+ const Symbol*owner=find_owner(0);
+ if(!owner&&owner_count){
+  size_t before=owners.size();
+  append_private_class_helpers(image,"FolderPreviewIcon._buildIconItem",owners);
+  owner=find_owner(before);
+ }
+ if(!owner||!dart_frame(image,*owner))return fail("_buildIconItem owner unresolved");
+ const uint64_t begin=owner->value,end=image.symbol_end(*owner);
+ auto calls_in=[&](uint64_t lo,uint64_t hi,const char*callee){
+  std::set<uint64_t> targets;
+  for(const auto&s:image.named(callee))targets.insert(s.value);
+  std::vector<uint64_t> hits;
+  if(targets.empty())return hits;
+  for(uint64_t pc=lo;pc+4<=hi;pc+=4){
+   uint32_t w=image.word(pc);
+   if((w&0xfc000000)==0x94000000&&targets.count(branch_target(w,pc)))hits.push_back(pc);
+  }
+  return hits;
+ };
+ auto disable_calls=calls_in(begin,end,"IconDisableFilter.buildDisableIcon");
+ if(disable_calls.size()!=1)return fail("buildDisableIcon call missing or ambiguous");
+ PreviewJoin def_join;
+ if(!decode_preview_join(image,begin,end,disable_calls.front(),def_join))
+  return fail("default icon join unresolved");
+ auto put32=[&](uint16_t off,uint32_t w){memcpy(payload.data()+off,&w,4);};
+ auto put64=[&](uint16_t off,uint64_t v){memcpy(payload.data()+off,&v,8);};
+ uint32_t def_ret_branch=0;
+ if(!encode_relative(0x14000000,preview_base+plan.default_branch,live+def_join.join+4,1,def_ret_branch))
+  return fail("default continuation branch out of range");
+ std::vector<Patch> patches;
+ if(!add_widget_branch(image,live,def_join.join,preview_base+plan.default_entry,HG_PREVIEW_GLASS,false,patches))
+  return fail("default entry branch out of range");
+ put64(plan.default_return_slot,uint64_t(live+def_join.safepoint));
+ put32(plan.default_in_move,0xaa0003e0u|(def_join.in_reg<<16));
+ put32(plan.default_out_move,0xaa0003e0u|def_join.in_reg);
+ put32(plan.default_replay,def_join.join_word);
+ put32(plan.default_branch,def_ret_branch);
+
+ bool pair_ok=false;
+ auto pair_calls=calls_in(begin,end,"PairUtils.buildPairIconWidget");
+ auto default_builders=calls_in(begin,end,"FolderPreviewIcon._buildDefaultIconWidget");
+ if(pair_calls.size()==1&&default_builders.size()==1&&pair_calls.front()<default_builders.front()){
+  auto badge_calls=calls_in(pair_calls.front()+4,default_builders.front(),"BadgeIconMixin.buildBadgeIcon");
+  PreviewJoin pair_join;
+  uint32_t pair_ret_branch=0;
+  if(badge_calls.size()==1&&decode_preview_join(image,begin,end,badge_calls.front(),pair_join)&&
+     pair_join.join!=def_join.join&&pair_join.safepoint!=def_join.safepoint&&
+     encode_relative(0x14000000,preview_base+plan.pair_branch,live+pair_join.join+4,1,pair_ret_branch)&&
+     add_widget_branch(image,live,pair_join.join,preview_base+plan.pair_entry,HG_PREVIEW_GLASS,false,patches)){
+   put64(plan.pair_return_slot,uint64_t(live+pair_join.safepoint));
+   put32(plan.pair_in_move,0xaa0003e0u|(pair_join.in_reg<<16));
+   put32(plan.pair_out_move,0xaa0003e0u|pair_join.in_reg);
+   put32(plan.pair_replay,pair_join.join_word);
+   put32(plan.pair_branch,pair_ret_branch);
+   pair_ok=true;
+  }
+ }
+ if(!pair_ok){
+  put64(plan.pair_return_slot,uint64_t(preview_base));
+  diagnostic+="folder preview pair path skipped; ";
+ }
+ out.insert(out.end(),patches.begin(),patches.end());
+ return true;
+}
+
 bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolved&out,bool allocate){
  ElfImage image;std::string error;if(!image.load(path,error)){out.diagnostic=error;return false;}
  {auto entry=image.named("Dart_CreateIsolateGroup");if(entry.size()==1&&image.executable(entry.front().value,16))out.isolate_group_entry=live+uintptr_t(entry.front().value);}
@@ -1871,6 +2189,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  };
  std::vector<std::vector<uint8_t>>payloads;payloads.reserve(program.unit_count);std::vector<uintptr_t>locations;
  std::vector<bool>selected(program.unit_count,true);
+ bool preview_capture_ok=true;
  constexpr unsigned wrap_groups=HG_WIDGET_VECTOR|HG_WIDGET_COMPOUND;
  std::vector<std::pair<unsigned,const char*>>unresolved_wrapping;
  for(size_t i=0;i<program.unit_count;i++){
@@ -1895,7 +2214,7 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
   bool ok=address&&(unit.shadow||image.executable(address-live,unit.size));
   for(unsigned j=0;j<unit.relocation_count&&ok;j++){
    const auto&r=unit.relocations[j];uint64_t dest=target_address(r.target);uint32_t word=0;
-   if(r.offset+4>unit.size||!dest){ok=false;break;}
+   if(size_t(r.offset)+4>unit.size||!dest){ok=false;break;}
    if(r.kind==8)word=image.word(dest-live);
    else if(r.kind==9||r.kind==10){
     uint32_t original=image.word(dest-live),reg=original&31;
@@ -1916,8 +2235,16 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
    if(ok)memcpy(payloads.back().data()+r.offset,&word,4);
   }
   if(!ok){
+   const bool preview_cap_unit=program.preview_capture_plan&&(i==program.preview_capture_plan->shadow_unit||i==program.preview_capture_plan->layers_unit||i==program.preview_capture_plan->window_unit);
+   const bool large_sf_unit=program.preview_capture_plan&&i==program.preview_capture_plan->large_eligible_unit;
    if(wrap_unit)selected[i]=false;
-   else{
+   else if(preview_cap_unit){
+    preview_capture_ok=false;selected[i]=false;
+    out.diagnostic+=std::string(unit.label)+": preview capture fallback unresolved; ";
+   }else if(large_sf_unit){
+    selected[i]=false;
+    out.diagnostic+=std::string(unit.label)+": large icon SF route unresolved; ";
+   }else{
     ready&=~uint32_t(unit.group);
     if(program.widget_wrap&&(unit.group&wrap_groups)){
      selected[i]=false;unresolved_wrapping.emplace_back(unit.group,unit.label);
@@ -1980,6 +2307,19 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
  if(!(ready&4))ready&=~uint32_t(HG_WIDGET_MONOCHROME);
  // Preview glass draws the shortcut glass beneath the styled foreground.
  if(!(ready&HG_ICON_STYLE))ready&=~uint32_t(HG_PREVIEW_GLASS);
+ if(program.badge_plan&&(ready&32u)){
+  const auto&bp=*program.badge_plan;
+  if(!selected[bp.unit]||!plan_badge_monochrome(image,live,bp,locations[bp.unit],payloads[bp.unit],out.patches,out.diagnostic)){
+   ready&=~32u;selected[bp.unit]=false;
+  }
+ }
+ if(program.preview_plan&&(ready&HG_PREVIEW_GLASS)){
+  const auto&pp=*program.preview_plan;
+  uint32_t ctx_pc=pp.context_slot_anchor>=0&&size_t(pp.context_slot_anchor)<out.addresses.size()?out.addresses[size_t(pp.context_slot_anchor)]:0;
+  if(!selected[pp.unit]||!plan_preview_glass(image,live,pp,ctx_pc,locations[pp.unit],payloads[pp.unit],out.patches,out.diagnostic)){
+   ready&=~uint32_t(HG_PREVIEW_GLASS);selected[pp.unit]=false;
+  }
+ }
  if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS|HG_STRETCHED_ICON_GLASS);
  if((ready&4)&&program.widget_wrap&&!image.named("DensitySemantics.layoutDensity").empty()&&
     !plan_widget_layout_density(image,live,out.patches))out.diagnostic+="Android widget layout-density conversion unresolved; ";
@@ -2023,14 +2363,39 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
    }
   }
  }
- // Preview and large icon glass ride the SF capture pipeline of group 2.
- if(!(ready&2u))ready&=~uint32_t(HG_PREVIEW_GLASS);
- if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS|HG_STRETCHED_ICON_GLASS);
+ // Static folder preview, large icon and stretched icon glass stay enabled
+ // even when SF capture (group 2) is unavailable; only the SF capture
+ // coupling (preview capture fallback and 2x2 SF animation eligibility) gates
+ // on group 2.
+ if(program.preview_capture_plan){
+  const auto&pc=*program.preview_capture_plan;
+  bool ok=preview_capture_ok&&(ready&2u)&&(ready&HG_PREVIEW_GLASS)&&
+          selected[pc.shadow_unit]&&selected[pc.layers_unit]&&selected[pc.window_unit];
+  auto same_owner=[&](int32_t a,int32_t b){
+   uint32_t la=a>=0&&size_t(a)<out.addresses.size()?out.addresses[size_t(a)]:0;
+   uint32_t lb=b>=0&&size_t(b)<out.addresses.size()?out.addresses[size_t(b)]:0;
+   uint64_t oa=la?image.owner_entry(la):0,ob=lb?image.owner_entry(lb):0;
+   return oa&&oa==ob;
+  };
+  if(ok&&(!same_owner(pc.layers_site,pc.layers_controller)||!same_owner(pc.window_site,pc.window_controller))){
+   ok=false;
+   out.diagnostic+="folder preview SF capture frame-slot owner mismatch; ";
+  }
+  if(!ok){
+   selected[pc.shadow_unit]=selected[pc.layers_unit]=selected[pc.window_unit]=false;
+   if((ready&2u)&&(ready&HG_PREVIEW_GLASS))out.diagnostic+="folder preview SF capture fallback disabled; ";
+  }
+  out.preview_capture_ready=ok;
+  if(!(ready&2u)||!(ready&HG_LARGE_ICON_GLASS))selected[pc.large_eligible_unit]=false;
+ }
  for(size_t i=0;i<program.unit_count;i++){
   const auto&unit=program.units[i];if(!selected[i]||!(ready&unit.group))continue;
   if(unit.shadow){
    if(allocate){uintptr_t begin=locations[i]&~uintptr_t(page-1),end=(locations[i]+unit.size+page-1)&~uintptr_t(page-1);if(mprotect(reinterpret_cast<void*>(begin),end-begin,PROT_READ|PROT_WRITE)){ready&=~uint32_t(unit.group);out.diagnostic+="private adapter mapping failed; ";continue;}memcpy(reinterpret_cast<void*>(locations[i]),payloads[i].data(),unit.size);}
-  }else for(size_t offset=0;offset<unit.size;offset+=256){Patch patch{};patch.address=locations[i]+offset;patch.size=uint32_t(std::min<size_t>(256,unit.size-offset));patch.group=unit.group;memcpy(patch.bytes,payloads[i].data()+offset,patch.size);memcpy(patch.original,image.at(locations[i]-live+offset,patch.size),patch.size);out.patches.push_back(patch);}
+  }else{
+   uint16_t patch_group=(program.preview_capture_plan&&i==program.preview_capture_plan->large_eligible_unit)?2:unit.group;
+   for(size_t offset=0;offset<unit.size;offset+=256){Patch patch{};patch.address=locations[i]+offset;patch.size=uint32_t(std::min<size_t>(256,unit.size-offset));patch.group=patch_group;memcpy(patch.bytes,payloads[i].data()+offset,patch.size);memcpy(patch.original,image.at(locations[i]-live+offset,patch.size),patch.size);out.patches.push_back(patch);}
+  }
  }
  if(allocate)for(size_t i=0;i<program.unit_count;i++){
   const auto&unit=program.units[i];if(!selected[i]||!unit.shadow||!(ready&unit.group))continue;
@@ -2038,8 +2403,8 @@ bool resolve_program(const char*path,uintptr_t live,const Program&program,Resolv
   uintptr_t begin=locations[i]&~uintptr_t(page-1),end=(locations[i]+unit.size+page-1)&~uintptr_t(page-1);
   if(mprotect(reinterpret_cast<void*>(begin),end-begin,PROT_READ|PROT_EXEC)){ready&=~uint32_t(unit.group);out.diagnostic+="private adapter execute protection failed; ";}
  }
- if(!(ready&2u))ready&=~uint32_t(HG_PREVIEW_GLASS);
  if(!(ready&HG_PREVIEW_GLASS))ready&=~uint32_t(HG_LARGE_ICON_GLASS|HG_STRETCHED_ICON_GLASS);
+ if(!(ready&2u)||!(ready&HG_PREVIEW_GLASS))out.preview_capture_ready=false;
  bool shadow_used=false;for(size_t i=0;i<program.unit_count;i++)if(selected[i]&&program.units[i].shadow&&(ready&program.units[i].group))shadow_used=true;
  if(allocate&&out.shadow&&!shadow_used){munmap(reinterpret_cast<void*>(out.shadow),out.shadow_size);out.shadow=0;out.shadow_size=0;out.adapter_pages.clear();}
  out.patches.erase(std::remove_if(out.patches.begin(),out.patches.end(),[&](const Patch&p){return !(ready&p.group);}),out.patches.end());out.ready=ready;

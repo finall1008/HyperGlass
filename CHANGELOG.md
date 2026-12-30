@@ -1,3 +1,14 @@
+# HyperGlass 1.0.34
+
+- 适配系统桌面 8.01.03.1675，修复大文件夹预览图标玻璃材质丢失及通知角标单色失效回退为红色的问题。
+- 彻底重构大文件夹预览玻璃与 SF 捕获的耦合关系及定位方式：
+  - 将静态预览玻璃（`HG_PREVIEW_GLASS`）、大图标玻璃（`HG_LARGE_ICON_GLASS`）及横屏回落玻璃（`HG_STRETCHED_ICON_GLASS`）与 SF 快照管线（功能组 `2`）解耦，引擎或 SF 捕获停用时不再连带停用静态玻璃，仅自动关闭 SF 捕获回退与 2×2 SF 动画路由。
+  - `FolderPreviewIcon._buildIconItem` 改为以 `IconDisableFilter.buildDisableIcon`（默认路径）和 `PairUtils.buildPairIconWidget` → `BadgeIconMixin.buildBadgeIcon`（可选 Pair 路径）的语义调用汇聚点动态适配输入/输出寄存器、真实 Dart 安全点与原指令重放；Pair 分支改动仅跳过 Pair 路径，不再拖垮普通大文件夹预览玻璃。
+- 重构通知角标单色适配（功能组 `32`），改为直接语义挂载 `_MessageBoxPainter.getColorPaint`（校验 `Paint.color=` 的 `Paint._data` 布局，归一化 RGB 浮点为白色同时保留 `1-a` 透明度）与 `_MessageBoxPainter._drawText`（校验 `Color.withAlpha` 48 字节 TLAB 分配与 `TextStyle.getTextStyle` 字段偏移，在 TLAB 新建保留 alpha 与 `colorSpace` 的黑色 `Color` 并遵守分代/增量写屏障，不修改共享常量 `Colors.white`），彻底脱离 `MessageDecorationBox` 是否为 `StatefulWidget` 的实现变化。
+- 补充 `preview-1675-layout`、`preview-pair-skipped`、`preview-join-invalid`、`badge-stateful`、`badge-paint-layout` 回归夹具与 Unicorn ARM64 执行测试，并将 `preview-patch-renamed` 转为可迁移样本。
+
+覆盖安装模块后重新加载系统桌面。作用域为系统桌面和系统框架，需要支持 HyperOS Runtime 的 LSPosed / Vector、Modern API 102 和 native API 2。
+
 # HyperGlass 1.0.33
 
 - 适配系统桌面 8.01.03.1052，修复返回桌面动画过程中图标玻璃背板丢失，以及大文件夹内图标缺少玻璃背板的问题。

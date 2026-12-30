@@ -45,7 +45,7 @@ class Config:
 class Catalog:
  def __init__(self,image):
   self.model=Model(image);self.units=[];self.config=[];self.config_source=0;self.constraints=[]
-  self.widget_wrap=None
+  self.widget_wrap=None;self.badge_plan=None;self.preview_plan=None;self.preview_capture_plan=None
   # Callee VA -> validated BL site; the adapter follows that call in the current ELF.
   self.call_targets={}
   self.md=Cs(CS_ARCH_ARM64,CS_MODE_ARM);self.md.detail=True
@@ -81,20 +81,19 @@ class Catalog:
    va=int(r['vaddr'],16);data=bytes.fromhex(r['replacement'])
    if self.unit_at(va):continue
    group=1 if i<style_count else 2
-   if va in [0x1592d58,0x1592e94]:group=32
    if va in [0x105ca20,0xd0ebb0,0xd0ec58,0xd0fa54,0xd0fae0,0xd0fae4,0x11b854c,0x180b6e8,0x1196cfc,0x18885a0,0x11971e4,0x10b5a98,0x10b64d4,0x10b7588,0x1588534,0x158853c,0x1588638,0x1588730,0x15888a8]:group=4
    # Optional artwork paths share the setting and the widget adapters, with
    # separate ABI checks for vector and compound drawables.
    if va in [0x18072a8,0x1807348,0xc5c000,0x119800c,0x1199580,0x1199b64,0x19b08dc,0x19b0f04]:group=16
    if va==0x137a9fc:group=64
-   # Folder preview glass has its own group; the resolver keeps it only with
-   # the icon style whose shortcut glass and processor it reuses and the SF
-   # capture that carries it.
-   if va in [0x156014c,0x156055c,0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1b482dc,0x1c89c58,0x1868afc,0x1c36d84,0x1c36dc0]:group=256
+   # Folder preview glass has its own group independent of SF capture (2);
+   # preview SF capture sites (0x1b482dc, 0x1c89c58) stay in group 2 and are
+   # enabled only when both groups 2 and 256 are ready.
+   if va in [0x1868a4c,0x1868adc,0x1868758,0x15f150c,0xaef9dc,0x1868afc]:group=256
    if va==0x11b72c0:group=128
-   # Theme large icon glass and its SF capture route build on preview glass
-   # but depend on large icon code that launchers add and rewrite separately.
-   if va in [0x1867868,0xeb93a8]:group=512
+   # Theme large icon foreground, glass and SF capture route build on preview
+   # glass but stay isolated from folder preview glass.
+   if va in [0x1867868,0xeb93a8,0x1c36d84,0x1c36dc0]:group=512
    # Stretched icon Hero flights (such as landscape returns) share preview
    # glass's buildDesktopIcon Stack and wrap the glass plate in Opacity.
    if va==0x11f8778:group=1024
@@ -177,9 +176,9 @@ class Catalog:
   default_text.relocations.append(Reloc(0,10,Target(0xd0eba8,self.model.add(0xd0eba8),0),0))
   span_store=0xd0fae4;span=self.unit_at(syms['span_direct'])
   span.relocations.append(Reloc(4,8,Target(span_store,self.model.add(span_store),0),0))
-  for symbol,reference in [('badge_text_replay',0x1592d58),('badge_white_pool',0x1592d4c),('stretched_widget_type0',0x1be9f80),('stretched_widget_type1',0x1be9f90)]:
+  for symbol,reference in [('stretched_widget_type0',0x1be9f80),('stretched_widget_type1',0x1be9f90)]:
    pc=syms[symbol];unit=self.unit_at(pc);assert unit
-   for offset in range(0,4 if symbol=='badge_text_replay'else 8,4):
+   for offset in range(0,8,4):
     old=struct.unpack('<I',self.model.image.read(reference+offset,4))[0]
     unit.relocations.append(Reloc(pc+offset-unit.source,8,Target(reference+offset,self.model.add(reference+offset),0),old))
  def add_config(self):
@@ -262,7 +261,10 @@ class Catalog:
   if self.constraints:array(name+'_constraints',['{'+','.join(map(str,c))+'}'for c in self.constraints],'hg::Constraint')
   image=self.model.image.path.name
   if self.widget_wrap:out.append('static const hg::WidgetWrap '+name+'_widget_wrap={'+','.join(map(str,self.widget_wrap))+'};')
-  out.append('static const hg::Program '+name+'={'+','.join([json.dumps(image),name+'_anchors',str(len(self.model.anchors)),name+'_units',str(len(self.units)),name+'_config'if self.config else'nullptr',str(len(self.config)),hex(self.config_source),name+'_groups',str(len(groups)),name+'_constraints'if self.constraints else'nullptr',str(len(self.constraints)),'&'+name+'_widget_wrap'if self.widget_wrap else'nullptr'])+'};')
+  if self.badge_plan:out.append('static const hg::BadgePlan '+name+'_badge_plan={'+','.join(map(str,self.badge_plan))+'};')
+  if self.preview_plan:out.append('static const hg::PreviewPlan '+name+'_preview_plan={'+','.join(map(str,self.preview_plan))+'};')
+  if self.preview_capture_plan:out.append('static const hg::PreviewCapturePlan '+name+'_preview_capture_plan={'+','.join(map(str,self.preview_capture_plan))+'};')
+  out.append('static const hg::Program '+name+'={'+','.join([json.dumps(image),name+'_anchors',str(len(self.model.anchors)),name+'_units',str(len(self.units)),name+'_config'if self.config else'nullptr',str(len(self.config)),hex(self.config_source),name+'_groups',str(len(groups)),name+'_constraints'if self.constraints else'nullptr',str(len(self.constraints)),'&'+name+'_widget_wrap'if self.widget_wrap else'nullptr','&'+name+'_badge_plan'if self.badge_plan else'nullptr','&'+name+'_preview_plan'if self.preview_plan else'nullptr','&'+name+'_preview_capture_plan'if self.preview_capture_plan else'nullptr'])+'};')
   return '\n'.join(out)
 
 def widget_anchors(model):
@@ -348,8 +350,9 @@ def catalogs():
  a.add_elf(EX/'transitions/capture.elf',['.material_scene','.material_scroll','.detached_capture','.icon_retake','.icon_register'],2)
  a.add_elf(EX/'transitions/capture.elf',['.text_color','.widget_helpers'],4)
  a.add_elf(EX/'transitions/capture.elf',['.widget_spans'],4)
- a.add_elf(EX/'transitions/capture.elf',['.badge'],32)
- a.add_elf(EX/'transitions/capture.elf',['.preview_glass'],256)
+ badge_unit=len(a.units);a.add_elf(EX/'transitions/capture.elf',['.badge'],32)
+ preview_unit=len(a.units);a.add_elf(EX/'transitions/capture.elf',['.preview_glass'],256)
+ preview_capture_unit=len(a.units);a.add_elf(EX/'transitions/capture.elf',['.preview_capture'],2)
  a.add_elf(EX/'transitions/capture.elf',['.stretched_glass'],1024)
  # Two mixin copies share buildBackground's name and code shape; follow the
  # shortcut copy through _addFolderBgAnim's validated call.
@@ -357,11 +360,7 @@ def catalogs():
  # The RepaintBoundary and Opacity allocation stubs have no symbols; follow their validated calls.
  a.call_targets[0x1a89858]=0x15f1508
  a.call_targets[0x1a8981c]=0x136d328
- # The allocation-free black text adapter writes only a fresh Color's RGB.
- for pc in [0x188cde8,0x188ce08,0x188ce24,0x188ce40]:
-  value=immediate(struct.unpack('<I',a.model.image.read(pc,4))[0])
-  a.constraints.append((32,a.model.add(pc),-1,value))
- a.add_elf(EX/'transitions/capture.elf',['.capture_config','.capture_meta','.bridge'],6)
+ a.add_elf(EX/'transitions/capture.elf',['.capture_config','.capture_meta','.bridge'],2|4|256)
  # The shortcut copy of buildBackground and its closure share a name and
  # code shape with another mixin copy. Reach them from _addFolderBgAnim's call;
  # check the closure context layout and the boxed-double header used by
@@ -391,14 +390,7 @@ def catalogs():
  layers_controller=a.model.named_call(0x1b482a8,'ShortcutIconGetxController.get',follow_helpers=True)
  window_controller=a.model.named_call(0x1c89c1c,'ShortcutIconGetxController.get',follow_helpers=True)
  context_slot=a.model.add(0x155ff60,frames=False)
- for group,site,slot_anchor in [
-  (2,a.model.add(0x1c89bc8),hero_call),
-  (256,a.model.add(0x1c89c58),window_controller),
-  (256,a.model.add(0x1b482dc),layers_controller),
-  (256,a.model.add(0x156014c),context_slot),
-  (256,a.model.add(0x156055c),context_slot),
- ]:
-  a.constraints.append((group,site,slot_anchor,0,'hg::ConstraintKind::SameOwner'))
+ a.constraints.append((2,a.model.add(0x1c89bc8),hero_call,0,'hg::ConstraintKind::SameOwner'))
  # Large icons: _buildLargeIconSized's SizedBox holds the artwork child and
  # the boxed width and height; its ClipRRect keeps the BorderRadius whose four
  # Radius fields share the resolved radius in the Radius x field. The clip
@@ -460,6 +452,14 @@ def catalogs():
  capture=EX/'transitions/capture.elf'
  with capture.open('rb') as stream:
   symbols={s.name:s['st_value']for s in ELFFile(stream).get_section_by_name('.symtab').iter_symbols()}
+ badge_src=a.units[badge_unit].source
+ a.badge_plan=(badge_unit,*(symbols[n]-badge_src for n in ('badge_text','badge_color_tag','badge_tlab_load','badge_tlab_store','badge_text_replay','badge_text_branch','badge_background','badge_bg_replay','badge_bg_addr','badge_bg_branch')))
+ preview_src=a.units[preview_unit].source
+ a.preview_plan=(preview_unit,context_slot,*(symbols[n]-preview_src for n in ('preview_glass_pair','preview_pair_in_move','preview_glass_default','preview_default_in_move','preview_default_out_move','preview_default_replay','preview_default_branch','preview_pair_out_move','preview_pair_replay','preview_pair_branch','preview_pair_return_slot','preview_default_return_slot')))
+ layers_unit=next(i for i,u in enumerate(a.units)if not u.shadow and u.source==0x1b482dc)
+ window_unit=next(i for i,u in enumerate(a.units)if not u.shadow and u.source==0x1c89c58)
+ large_eligible_unit=next(i for i,u in enumerate(a.units)if not u.shadow and u.source==0xeb93a8)
+ a.preview_capture_plan=(preview_capture_unit,layers_unit,window_unit,large_eligible_unit,a.units[layers_unit].anchor,layers_controller,a.units[window_unit].anchor,window_controller)
  a.widget_wrap=(len(a.units),a.model.by_va[call],a.model.add(0x18a95d8),a.model.by_va[0x1199b64],*(symbols['wrap_'+name]for name in ('compound_widget','filter_dispatch','filter_resume')),symbols['widget_image_filter'])
  a.add_elf(capture,['.widget_wrap'],128)
  a.add_elf(capture,['.widget_image_filter'],16)

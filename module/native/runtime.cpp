@@ -490,7 +490,7 @@ uintptr_t make_preview_key(const uintptr_t*r){
  const auto scope=icon_key_scope(r);
  const auto&abi=scope.abi;
  const uintptr_t controller=r[1];
- if(!abi.icon_build||!abi.preview_header||!scope.object(controller)||!images[0].result.maml_repaint.element_map)return 0;
+ if(!abi.icon_build||!abi.preview_header||!scope.object(controller)||!images[0].result.maml_repaint.element_map||!images[0].result.preview_capture_ready)return 0;
  auto*space=reinterpret_cast<uintptr_t*>(r[25]+abi.allocation_top);
  const uintptr_t start=space[0],end=space[1];
  if(end<=start+16)return 0;

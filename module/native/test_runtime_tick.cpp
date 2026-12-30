@@ -126,6 +126,7 @@ void test_preview_global_key(){
  const uint64_t header=(uint64_t(0x184f)<<12)|0x11c;
  abi.preview_header=header;abi.preview_value=0xb;abi.allocation_top=0x60;
  auto&maml=result.maml_repaint;maml.field_table=0x10;maml.binding=8;maml.build_owner=0xf;maml.element_map=0x1f;
+ result.preview_capture_ready=false;
  auto preview_key_object=[&](uintptr_t object,uintptr_t value){
   field(object-1,header);field(object+7,nil);field(object+0xb,value);
  };
@@ -138,9 +139,12 @@ void test_preview_global_key(){
  registers[20]=(uintptr_t)dispatch;registers[21]=nil;registers[25]=(uintptr_t)thread;registers[26]=(uintptr_t)pool;
  registers[27]=heap>>32;registers[28]=(uintptr_t)(frame+2);
 
+ // Without preview SF capture readiness, preview boundaries stay keyless.
+ registers[1]=controller;
+ registers[15]=15;export_dispatch(registers);assert(registers[15]==0&&thread[12]==(uintptr_t)space);
+ result.preview_capture_ready=true;
  // _RepaintBoundaryAppBar.build allocates GlobalObjectKey(controller) from
  // the inline allocation space and stops when that space is exhausted.
- registers[1]=controller;
  for(unsigned i=0;i<2;i++){
   registers[15]=15;export_dispatch(registers);
   const uintptr_t made=(uintptr_t)space+16*i+1;
@@ -209,7 +213,7 @@ void test_preview_global_key(){
  check_maml(HG_PREVIEW_GLASS,controller,model,unmounted_key);
  check_maml(HG_PREVIEW_GLASS,model,root,maml_key);
  check_maml(0,model,controller,maml_key);
- result.ready=0;abi={};maml={};
+ result.ready=0;result.preview_capture_ready=false;abi={};maml={};
  puts("PASS folder preview GlobalObjectKey allocation, capture lookup, retake and registration");
 }
 }

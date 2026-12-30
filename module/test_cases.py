@@ -17,21 +17,26 @@ ENGINE = REFS / 'launcher-801027722/libhyper_os_flutter.so'
 MAML = REFS / 'launcher-801027722/librust_maml_sdk.so'
 FULL = 2039
 # Fixture mode -> feature groups it must disable on the reference launcher.
-# Preview glass (256) follows the icon style (1) and SF capture (2); large icon
-# glass (512) and stretched icon flight glass (1024) follow preview glass.
+# Preview glass (256) follows icon style (1) and is isolated from SF capture (2);
+# large icon glass (512) and stretched icon flight glass (1024) follow preview glass.
 P = 256 | 512 | 1024
 APP_FAILURES = {
-    'core-layout': 2 | P, 'scene-view-layout': 2 | P, 'maml-repaint-layout': 2 | P,
-    'sf-return-layout': 2 | P, 'material-scene-layout': 2 | P,
-    'detached-capture-identity': 2 | P, 'workspace-scroll-layout': 2 | P,
-    'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2 | P, 'badge-layout': 32, 'icon-layout': 1 | P,
+    'core-layout': 2, 'scene-view-layout': 2, 'maml-repaint-layout': 2,
+    'sf-return-layout': 2, 'material-scene-layout': 2,
+    'detached-capture-identity': 2, 'workspace-scroll-layout': 2,
+    'widget-layout': 4 | 16 | 64 | 128, 'ambiguous': 2, 'badge-layout': 32,
+    'badge-paint-layout': 32, 'icon-layout': 1 | P,
     'render-themed-guard': 1 | P, 'large-icon-clip-layout': 512, 'stretched-icon-layout': 1024,
-    'preview-layout': P, 'preview-patch-renamed': P, 'sf-owner-mismatch': 2 | P, 'sf-shared-invalid': 2 | P,
+    'preview-layout': P, 'preview-join-invalid': P, 'sf-owner-mismatch': 2, 'sf-shared-invalid': 2,
 }
 # Fixture mode -> reference anchor VAs that must resolve to their own address
 # after a rebuild-like change that keeps every feature.
 APP_MIGRATIONS = {
     'preview-renamed': [0x155ff60, 0x155ff9c, 0x155ffa4],
+    'preview-patch-renamed': [],
+    'preview-1675-layout': [],
+    'preview-pair-skipped': [],
+    'badge-stateful': [],
     'preview-frame-grown': [0x155ff0c],
     'sf-helper-split': [0x155ff60, 0x1b482a8, 0x1b482dc, 0x1c89bc8, 0x1c89c1c, 0x1c89c58, 0x1c89e44, 0x1c8a2c0],
     'widget-relabeled': [0x1588534, 0x158853c, 0x1588638, 0x1588730, 0x15888a8],
@@ -88,9 +93,16 @@ def required_cases(out):
 def check_plan(name, plan):
     if name in APP_FAILURES:
         assert all(not (group & APP_FAILURES[name]) for _, _, group in plan['patches']), name
+        if APP_FAILURES[name] & 2:
+            patch_vas = {at - plan['base'] for at, _, _ in plan['patches']}
+            assert not (patch_vas & {0x1b482dc, 0x1c89c58, 0xeb93a8}), (name, patch_vas & {0x1b482dc, 0x1c89c58, 0xeb93a8})
+            assert all(source != 0x200aa00 for source, _, _, _ in plan['adapters']), name
     if name in APP_MIGRATIONS:
         resolved = dict(map(tuple, plan['anchors']))
         assert all(resolved.get(va) == va for va in APP_MIGRATIONS[name]), name
+    if name == 'preview-pair-skipped':
+        preview_vas = {at - plan['base'] for at, _, group in plan['patches'] if group == 256}
+        assert 0x156055c in preview_vas and 0x156014c not in preview_vas, preview_vas
     if name == 'sf-shared':
         anchors = dict(plan['anchors'])
         assert (anchors[0x1b482a8], anchors[0x1c89c1c]) == (0x1b4829c, 0x1c89c18)
@@ -180,6 +192,6 @@ def frame_slot_relocations(plan):
 
 def runtime_plan_arguments(plans):
     cases = [('reference', REFERENCE / 'libapp.so'), ('future', plans / 'future.so')]
-    cases += [(mode, plans / (mode + '.so')) for mode in ('sf-helper-split', 'sf-near-return')]
+    cases += [(mode, plans / (mode + '.so')) for mode in ('sf-helper-split', 'sf-near-return', 'preview-patch-renamed', 'preview-1675-layout', 'preview-pair-skipped', 'badge-stateful')]
     cases += [(mode, plans / (mode + '.so')) for mode, groups in APP_FAILURES.items() if not groups & 2]
     return [argument for name, file in cases for argument in (plans / (name + '.json'), file)]

@@ -516,28 +516,75 @@ icon_register_skip:
 #endif
 
 .section .badge,"ax"
-.global badge_text,badge_background,badge_white_pool,badge_text_replay
-// Color.withAlpha returned a fresh text Color at its original safepoint.
-// Keep alpha; never mutate a shared pool Color or allocate from the adapter.
+.global badge_text,badge_color_tag,badge_tlab_load,badge_tlab_store,badge_text_replay,badge_text_branch
+.global badge_background,badge_bg_replay,badge_bg_addr,badge_bg_branch
+// _MessageBoxPainter._drawText: x0 holds the freshly allocated TextStyle from
+// TextStyle.copyWith. Allocate a fresh black Color in the thread's new-space
+// TLAB, retaining alpha and colorSpace without mutating shared pool Colors.
 badge_text:
- stur xzr,[x0,#0xf]
- stur xzr,[x0,#0x17]
- stur xzr,[x0,#0x1f]
+ ldur w1,[x0,#0xb]
+ cmp w1,w22
+ b.eq badge_text_done
+ tbz w1,#0,badge_text_done
+ add x1,x1,x28,lsl #32
+ ldur w2,[x1,#-1]
+ ubfx w2,w2,#12,#20
+badge_color_tag:
+ movz x16,#0xd31c
+ movk x16,#0x253,lsl #16
+ ubfx w3,w16,#12,#20
+ cmp w2,w3
+ b.ne badge_text_done
+ // Guard the generational write barrier before bumping TLAB top: only store
+ // a new-space Color into a young TextStyle.
+ ldurb w2,[x0,#-1]
+ and w3,w16,#0xff
+ and x2,x3,x2,lsr #2
+ tst x2,x28,lsr #32
+ b.ne badge_text_done
+badge_tlab_load:
+ ldp x2,x3,[x26,#0x60]
+ add x17,x2,#0x30
+ cmp x3,x17
+ b.ls badge_text_done
+badge_tlab_store:
+ str x17,[x26,#0x60]
+ str x16,[x2]
+ add x2,x2,#1
+ ldur x3,[x1,#7]
+ stur x3,[x2,#7]
+ stur xzr,[x2,#0xf]
+ stur xzr,[x2,#0x17]
+ stur xzr,[x2,#0x1f]
+ ldur w3,[x1,#0x27]
+ stur w3,[x2,#0x27]
+ stur w22,[x2,#0x2b]
+ stur w2,[x0,#0xb]
+badge_text_done:
 badge_text_replay:
- stur x0,[x29,#-0x30]
- b badge_text_continue
+ nop
+ nop
+badge_text_branch:
+ nop
+// _MessageBoxPainter.getColorPaint: Paint._data holds [style, r, g, b, 1-a].
+// Replay the fill-style store and normalize RGB floats to white while keeping
+// the alpha slot (1-a at -0x0c) untouched.
 badge_background:
- mov x16,x1
-badge_white_pool:
- // Replay the current binary's white Color load from the text constructor.
- add x1,x27,#0x1b,lsl #12
- ldr x1,[x1,#0xbc0]
- mov x0,x1
- mov x1,x16
- b badge_background_continue
+badge_bg_replay:
+ str wzr,[x2,x4]
+badge_bg_addr:
+ add x16,x2,x4
+ movz w17,#0x3f80,lsl #16
+ stur w17,[x16,#-0x18]
+ stur w17,[x16,#-0x14]
+ stur w17,[x16,#-0x10]
+badge_bg_branch:
+ nop
 
 .section .preview_glass,"ax"
-.global preview_glass_pair,preview_glass_default,preview_background_resume,preview_stack_done,preview_radius,preview_boundary_ready,preview_capture_layers,preview_capture_window,large_glass,large_stack_stored
+.global preview_glass_pair,preview_glass_default,preview_background_resume,preview_stack_done,preview_radius,preview_boundary_ready,large_glass,large_stack_stored
+.global preview_pair_in_move,preview_default_in_move,preview_default_out_move,preview_default_replay,preview_default_branch,preview_pair_out_move,preview_pair_replay,preview_pair_branch
+.global preview_pair_return_slot,preview_default_return_slot
 // Folder preview icons receive the desktop shortcut glass inside the icon's
 // hero, so launch and return animations move the glass with the foreground.
 // The adapter re-enters buildDesktopIcon's background-and-icon Stack with that
@@ -546,12 +593,14 @@ badge_white_pool:
 // whose stack map covers the slots used after the wrap; the shared desktop
 // code compares it to select the preview continuation.
 preview_glass_pair:
- adrp x30,preview_pair_return
- add x30,x30,:lo12:preview_pair_return
+preview_pair_in_move:
+ mov x0,x0
+ ldr x30,preview_pair_return_slot
  b preview_glass_width
 preview_glass_default:
- adrp x30,preview_default_return
- add x30,x30,:lo12:preview_default_return
+preview_default_in_move:
+ mov x0,x0
+ ldr x30,preview_default_return_slot
  b preview_glass_width
 preview_glass_width:
  // buildBackground keeps its receiver only in the closure context. Pass the
@@ -644,12 +693,10 @@ preview_background_resume:
  add x17,x17,:lo12:large_glass_return
  cmp x16,x17
  b.eq preview_background_store
- adrp x17,preview_pair_return
- add x17,x17,:lo12:preview_pair_return
+ ldr x17,preview_pair_return_slot
  cmp x16,x17
  b.eq preview_background_store
- adrp x17,preview_default_return
- add x17,x17,:lo12:preview_default_return
+ ldr x17,preview_default_return_slot
  cmp x16,x17
  b.eq preview_background_store
  ldur x16,[x29,#-0x10]
@@ -666,12 +713,10 @@ desktop_background_replay:
  b desktop_background_continue
 preview_stack_done:
  ldr x16,[x29,#8]
- adrp x17,preview_pair_return
- add x17,x17,:lo12:preview_pair_return
+ ldr x17,preview_pair_return_slot
  cmp x16,x17
  b.eq preview_stack_boundary
- adrp x17,preview_default_return
- add x17,x17,:lo12:preview_default_return
+ ldr x17,preview_default_return_slot
  cmp x16,x17
  b.eq preview_stack_boundary
  ldur x16,[x29,#-0x10]
@@ -699,12 +744,10 @@ preview_boundary_ready:
  // resolve when the controller's own capture boundary is not mounted, and
  // continue in _buildIconItem; other callers replay.
  ldr x16,[x29,#8]
- adrp x17,preview_pair_return
- add x17,x17,:lo12:preview_pair_return
+ ldr x17,preview_pair_return_slot
  cmp x16,x17
  b.eq preview_boundary_key
- adrp x17,preview_default_return
- add x17,x17,:lo12:preview_default_return
+ ldr x17,preview_default_return_slot
  cmp x16,x17
  b.ne preview_boundary_replay
 preview_boundary_key:
@@ -728,15 +771,22 @@ preview_boundary_done:
  ldr x16,[x29,#8]
  mov x15,x29
  ldp x29,x30,[x15],#16
- adrp x17,preview_pair_return
- add x17,x17,:lo12:preview_pair_return
+ ldr x17,preview_pair_return_slot
  cmp x16,x17
  b.eq preview_continue_pair
- mov x1,x0
- b preview_default_continue
+preview_default_out_move:
+ mov x0,x0
+preview_default_replay:
+ nop
+preview_default_branch:
+ nop
 preview_continue_pair:
- ldur x4,[x29,#-8]
- b preview_pair_continue
+preview_pair_out_move:
+ mov x0,x0
+preview_pair_replay:
+ nop
+preview_pair_branch:
+ nop
 preview_boundary_replay:
  ldur x1,[x29,#-8]
  b boundary_child_store
@@ -789,6 +839,14 @@ preview_radius_loop:
  ret
 preview_radius_original:
  b folder_radius_by_type
+.balign 8
+preview_pair_return_slot:
+ .quad 0
+preview_default_return_slot:
+ .quad 0
+
+.section .preview_capture,"ax"
+.global preview_capture_layers,preview_capture_window
 preview_capture_layers:
  // SfAnimIconCapture: the controller's capture key has no element. A folder
  // preview boundary carries the controller's preview key; capture it the

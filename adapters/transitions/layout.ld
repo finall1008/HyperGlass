@@ -8,7 +8,6 @@ SECTIONS {
  .capture_small 0x2005180 : { *(.capture_small) }
  .limit_test 0x20063a0 : { *(.limit_test) }
  .bridge 0x2008db0 : { *(.bridge) }
- .badge 0x2009000 : { *(.badge) }
  .widget_spans 0x2009040 : { *(.widget_spans) }
  .widget_wrap 0x2009080 : { *(.widget_wrap) }
  .widget_image_filter 0x2009100 : { *(.widget_image_filter) }
@@ -21,6 +20,8 @@ SECTIONS {
  .preview_glass 0x200a280 : { *(.preview_glass) }
  .stretched_glass 0x200a600 : { *(.stretched_glass) }
  .source_tag 0x200a800 : { *(.source_tag) }
+ .badge 0x200a900 : { *(.badge) }
+ .preview_capture 0x200aa00 : { *(.preview_capture) }
  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 async_scene_return = 0x1a7efa0;
@@ -79,13 +80,6 @@ scene_signal_send = 0x9ea88c;
 source_tag_return = 0x1c89bcc;
 source_tag_tail = 0x942184;
 
-badge_text_continue = 0x1592d5c;
-badge_background_continue = 0x1592e98;
-
-preview_pair_return = 0x1560144;
-preview_pair_continue = 0x1560150;
-preview_default_return = 0x1560554;
-preview_default_continue = 0x1560560;
 desktop_build_background = 0x18685e0;
 desktop_background_return = 0x1868a48;
 desktop_background_continue = 0x1868a50;

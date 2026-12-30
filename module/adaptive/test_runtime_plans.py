@@ -65,7 +65,7 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
   assert u.reg_read(regs[15])==0x2f0000
   if not taken:assert u.reg_read(regs[16])==0
  print('PASS icon GlobalKey bridges replay the parent spill and class-range branch:',Path(planpath).name,flush=True)
- if Path(planpath).stem not in ('reference','future','sf-helper-split','sf-near-return') and p['ready']!=2039:continue
+ if Path(planpath).stem not in ('reference','future','sf-helper-split','sf-near-return','preview-patch-renamed','preview-1675-layout','preview-pair-skipped','badge-stateful') and p['ready']!=2039:continue
  detector,size,_=target.names['SceneTransitionDetector.detectSceneTransition'][0]
  sender=target.names['SceneAnimationSignalManager.sendSignal'][0][0]
  gateway=address(symbols['material_scene_signal'])
@@ -80,12 +80,20 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
  assert u.reg_read(R.UC_ARM64_REG_PC)==base+sender and u.reg_read(regs[30])==call+4
  assert u.reg_read(regs[2])==signal and u.reg_read(regs[3])==scene and u.reg_read(regs[15])==0x2f0000
  print('PASS material scene bridge retains the original Dart call and signal:',Path(planpath).name,flush=True)
- workspace,workspace_end=target.extent(target.names['WorkspaceGetxController._folderClingController'][0])
  scroll_target=target.names['MamlVisibilitySignals.setScrolling'][0][0]
  gateway=address(symbols['material_workspace_scroll'])
- call,=[at for at,raw,group in p['patches']
-        if group==2 and workspace<=at-base<workspace_end and len(raw)==8
-        and branch_target(int.from_bytes(bytes.fromhex(raw),'little'),at)==gateway]
+ refresh=target.names.get('WorkspaceGetxController.refreshPageTransition',[])
+ if refresh:
+  scroll_calls=[at for at,raw,group in p['patches']
+                if group==2 and len(raw)==8
+                and any(s<=at-base<s+sz for s,sz,_ in refresh)
+                and branch_target(int.from_bytes(bytes.fromhex(raw),'little'),at)==gateway]
+ else:
+  workspace,workspace_end=target.extent(target.names['WorkspaceGetxController._folderClingController'][0])
+  scroll_calls=[at for at,raw,group in p['patches']
+                if group==2 and workspace<=at-base<workspace_end and len(raw)==8
+                and branch_target(int.from_bytes(bytes.fromhex(raw),'little'),at)==gateway]
+ call,=scroll_calls
  assert address(symbols['material_scroll_target'])==base+scroll_target
  assert branch_target(struct.unpack('<I',target.read(call-base,4))[0],call-base)==scroll_target
  for scrolling in (True,False):
@@ -145,72 +153,193 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
   u.emu_start(recents_guard,recents_next,count=2)
   assert u.reg_read(R.UC_ARM64_REG_PC)==recents_next
  print('PASS Recents-origin returns reach the canUseSfMode animation-type check:',Path(planpath).name,flush=True)
- # Execute the optional badge pair with current pool/frame relocations. Only
- # the fresh text Color changes; shared white and unrelated objects stay intact.
+ # Execute the optional badge pair on _MessageBoxPainter._drawText (fresh TLAB
+ # black Color preserving alpha/colorSpace, never mutating shared pool Colors,
+ # respecting write-barrier and TLAB bounds) and _MessageBoxPainter.getColorPaint
+ # (white RGB floats while keeping 1-a intact).
+ draw_s,draw_sz,_=target.names['_MessageBoxPainter._drawText'][0]
+ copy_va=target.names['TextStyle.copyWith'][0][0]
+ copy_call,=calls_to(draw_s,draw_sz,copy_va)
+ text_site=copy_call+4
+ text_store=word(text_site)
+ text_len=8 if (text_store&0xffe0001f)==0x92800011 else 4
+ text_slot=immediate(text_store)
+ get_s,get_sz,_=target.names['_MessageBoxPainter.getColorPaint'][0]
+ paint_color_va=target.names['Paint.color='][0][0]
+ color_call,=calls_to(get_s,get_sz,paint_color_va)
+ bg_sites=[pc for pc in range(color_call+4,get_s+get_sz,4) if (word(pc)&0xffe0fc1f)==0xb820681f]
+ bg_site,=bg_sites
+ bg_orig=word(bg_site);bg_buf=(bg_orig>>5)&31;bg_off=(bg_orig>>16)&31
+ tag_w0,tag_w1=struct.unpack('<2I',u.mem_read(address(symbols['badge_color_tag']),8))
+ color_tag=((tag_w0>>5)&0xffff)|(((tag_w1>>5)&0xffff)<<16)
+ tlab_word=struct.unpack('<I',u.mem_read(address(symbols['badge_tlab_load']),4))[0]
+ tlab_off=((tlab_word>>15)&0x7f)*8
+ assert (color_tag&0xff)==0x1c and ((color_tag>>8)&0xf)==3 and tlab_off>0
  for alpha in [0.0,0.35,1.0]:
-  u=setup();text,white,decoration=[heap+x for x in [0x35001,0x35101,0x35201]]
-  ds(u,text+7,[alpha,1,1,1]);ds(u,white+7,[1,1,1,1])
-  before=bytes(u.mem_read(white-1,48));u.reg_write(regs[0],text)
+  u=setup();fp=u.reg_read(regs[29]);thread=0x2f8000;tlab_top=heap+0x36000;tlab_end=heap+0x36200
+  style,shared_white,cs_obj=[heap+x for x in [0x35001,0x35101,0x35201]]
+  u.reg_write(regs[26],thread);u.reg_write(regs[28],(0x08<<32)|1)
+  q(u,thread+tlab_off,tlab_top);q(u,thread+tlab_off+8,tlab_end)
+  w(u,style-1,0x0010001c);w(u,style+0xb,shared_white)
+  w(u,shared_white-1,color_tag);ds(u,shared_white+7,[alpha,1.0,1.0,1.0]);w(u,shared_white+0x27,cs_obj)
+  before=bytes(u.mem_read(shared_white-1,48))
+  u.reg_write(regs[0],style);u.emu_start(base+text_site,base+text_site+text_len,count=200)
+  assert u.reg_read(R.UC_ARM64_REG_PC)==base+text_site+text_len
+  assert u.reg_read(regs[0])==style and qi(u,fp+text_slot)==style
+  assert bytes(u.mem_read(shared_white-1,48))==before
+  new_color=heap+wi(u,style+0xb)
+  assert new_color==tlab_top+1 and qi(u,thread+tlab_off)==tlab_top+0x30
+  assert qi(u,new_color-1)==color_tag
+  assert struct.unpack('<4d',u.mem_read(new_color+7,32))==(alpha,0.0,0.0,0.0)
+  assert wi(u,new_color+0x27)==(cs_obj&0xffffffff) and wi(u,new_color+0x2b)==(nil&0xffffffff)
+ for guard_case in ('old-style','incremental-gc','tlab-full','null-color'):
+  u=setup();fp=u.reg_read(regs[29]);thread=0x2f8000;tlab_top=heap+0x36000
+  tlab_end=tlab_top+(0x20 if guard_case=='tlab-full' else 0x200)
+  style,shared_white=[heap+x for x in [0x35001,0x35101]]
+  u.reg_write(regs[26],thread);u.reg_write(regs[28],((0x0c if guard_case=='incremental-gc' else 0x08)<<32)|1)
+  q(u,thread+tlab_off,tlab_top);q(u,thread+tlab_off+8,tlab_end)
+  w(u,style-1,0x00100034 if guard_case=='old-style' else 0x0010001c)
+  w(u,style+0xb,nil if guard_case=='null-color' else shared_white)
+  w(u,shared_white-1,color_tag);ds(u,shared_white+7,[0.8,1.0,1.0,1.0])
+  u.reg_write(regs[0],style);u.emu_start(base+text_site,base+text_site+text_len,count=200)
+  assert qi(u,fp+text_slot)==style and qi(u,thread+tlab_off)==tlab_top
+  assert wi(u,style+0xb)==((nil if guard_case=='null-color' else shared_white)&0xffffffff)
+ for alpha in [0.0,0.4,1.0]:
+  u=setup();pbuf=0x280000;inv_a=1.0-alpha
+  u.mem_write(pbuf,struct.pack('<8f',0.0,0.95,0.12,0.18,inv_a,0.0,0.0,1.0))
+  u.reg_write(regs[bg_buf],pbuf);u.reg_write(regs[bg_off],0x1c)
   saved=[u.reg_read(r)for r in regs];nzcv=u.reg_read(R.UC_ARM64_REG_NZCV)
-  u.emu_start(address(0x1592d58),address(0x1592d5c),count=100)
-  assert struct.unpack('<4d',u.mem_read(text+7,32))==(alpha,0,0,0)
-  replay=struct.unpack('<I',u.mem_read(address(symbols['badge_text_replay']),4))[0]
-  assert qi(u,saved[29]+immediate(replay))==text
-  assert all(u.reg_read(r)==saved[i]for i,r in enumerate(regs))
-  add,load=struct.unpack('<2I',u.mem_read(address(symbols['badge_white_pool']),8))
-  q(u,0x300000+immediate(add)+immediate(load),white)
-  u.reg_write(regs[1],decoration);saved=[u.reg_read(r)for r in regs]
-  u.emu_start(address(0x1592e94),address(0x1592e98),count=100)
-  assert u.reg_read(regs[0])==white
-  assert all(u.reg_read(r)==saved[i]for i,r in enumerate(regs)if i not in [0,16])
-  assert bytes(u.mem_read(white-1,48))==before and u.reg_read(R.UC_ARM64_REG_NZCV)==nzcv
- print('PASS optional badge black text alpha, white background, shared constants and current pool/frame relocations:',Path(planpath).name,flush=True)
+  u.emu_start(base+bg_site,base+bg_site+4,count=100)
+  assert u.reg_read(R.UC_ARM64_REG_PC)==base+bg_site+4
+  got_r,got_g,got_b,got_inv_a=struct.unpack('<4f',u.mem_read(pbuf+4,16))
+  assert (got_r,got_g,got_b)==(1.0,1.0,1.0) and abs(got_inv_a-inv_a)<1e-6
+  assert wi(u,pbuf+0x1c)==0 and u.reg_read(R.UC_ARM64_REG_NZCV)==nzcv
+  assert all(u.reg_read(r)==saved[i]for i,r in enumerate(regs)if i not in (16,17))
+ print('PASS optional badge black TLAB text, write-barrier/TLAB guards, white Paint._data RGB preserving 1-a:',Path(planpath).name,flush=True)
+ # Folder preview glass: exercise dynamic Default (and Pair when present) joins,
+ # verifying real safepoint return PCs, register moves and join-instruction replay.
+ if p['ready']&256:
+  preview_patches={at-base:raw for at,raw,group in p['patches'] if group==256 and len(raw)==8}
+  ctx_pc=anchors[0x155ff60]
+  ctx_slot=immediate(word(ctx_pc))
+  item_s,item_sz,_=next(s for s in target.symbols if s[0]<=ctx_pc<s[0]+s[1])
+  build_bg_call=address(0x1868cd8)
+  build_bg=branch_target(struct.unpack('<I',target.read(build_bg_call-base,4))[0],build_bg_call)
+  stack_start,stack_end=address(0x1868a60),address(0x1868adc)
+  stack_alloc_calls=[pc for pc in range(stack_start,stack_end,4)if struct.unpack('<I',target.read(pc-base,4))[0]&0xfc000000==0x94000000]
+  stack_stubs=[branch_target(struct.unpack('<I',target.read(pc-base,4))[0],pc) for pc in stack_alloc_calls]
+  rb_call=address(0x15f1508)
+  rb_stub=branch_target(struct.unpack('<I',target.read(rb_call-base,4))[0],rb_call)
+  disable_va=target.names['IconDisableFilter.buildDisableIcon'][0][0]
+  def_call,=calls_to(item_s,item_sz,disable_va)
+  def decode_expected_join(call_pc):
+   w1=word(call_pc+4)
+   if (w1&0xfc000000)==0x14000000:return call_pc+4,branch_target(w1,call_pc+4),0
+   assert (w1&0xffffffe0)==0xaa0003e0
+   w2=word(call_pc+8);assert (w2&0xfc000000)==0x14000000
+   return call_pc+4,branch_target(w2,call_pc+8),w1&31
+  preview_cases=[('default',*decode_expected_join(def_call))]
+  pair_va=target.names['PairUtils.buildPairIconWidget'][0][0]
+  def_builder_va=target.names['FolderPreviewIcon._buildDefaultIconWidget'][0][0]
+  pair_c,=calls_to(item_s,item_sz,pair_va);def_bc,=calls_to(item_s,item_sz,def_builder_va)
+  badge_vas={s[0] for s in target.names['BadgeIconMixin.buildBadgeIcon']}
+  pair_badge=[pc for pc in range(pair_c+4,def_bc,4)if (word(pc)&0xfc000000)==0x94000000 and branch_target(word(pc),pc) in badge_vas]
+  if len(pair_badge)==1:
+   sp_pc,join_pc,in_reg=decode_expected_join(pair_badge[0])
+   if join_pc in preview_patches:preview_cases.append(('pair',sp_pc,join_pc,in_reg))
+  if Path(planpath).stem!='preview-pair-skipped':assert len(preview_cases)==2,preview_cases
+  for label,sp_pc,join_pc,in_reg in preview_cases:
+   assert join_pc in preview_patches,(label,hex(join_pc))
+   join_orig=word(join_pc)
+   u=setup();fp=u.reg_read(regs[29]);sp=u.reg_read(regs[15])
+   this_obj,ctx_obj,width_box,ctrl_obj,icon_w,bg_w,arr_w,list_w,stack_w,rb_w=[heap+0x31001+i*0x100 for i in range(10)]
+   q(u,fp-8,this_obj);q(u,fp+ctx_slot,ctx_obj)
+   w(u,ctx_obj+0x17,width_box);w(u,ctx_obj+0x1b,ctrl_obj)
+   w(u,rb_w+7,nil);w(u,rb_w+0xb,nil)
+   u.reg_write(regs[in_reg],icon_w)
+   seen=[]
+   def preview_hook(u,pc,size,data):
+    if pc==build_bg:
+     assert u.reg_read(regs[1])==width_box and u.reg_read(regs[30])==address(0x1868a48)
+     dfp=u.reg_read(regs[29])
+     assert qi(u,dfp+8)==base+sp_pc and qi(u,dfp-8)==icon_w
+     seen.append('bg');u.reg_write(regs[0],bg_w)
+    elif pc==stack_stubs[0]:
+     assert u.reg_read(regs[30])==stack_alloc_calls[0]+4
+     seen.append('array');u.reg_write(regs[0],arr_w)
+    elif pc==stack_stubs[1]:
+     assert u.reg_read(regs[30])==stack_alloc_calls[1]+4
+     seen.append('list');u.reg_write(regs[0],list_w)
+    elif pc==stack_stubs[2]:
+     assert u.reg_read(regs[30])==stack_alloc_calls[2]+4
+     seen.append('stack');u.reg_write(regs[0],stack_w)
+    elif pc==rb_stub:
+     assert u.reg_read(regs[30])==address(0x15f150c)
+     bfp=u.reg_read(regs[29])
+     assert qi(u,bfp+8)==base+sp_pc and qi(u,bfp-8)==stack_w
+     seen.append('boundary');u.reg_write(regs[0],rb_w)
+    else:return
+    u.reg_write(R.UC_ARM64_REG_PC,u.reg_read(regs[30]))
+   u.hook_add(UC_HOOK_CODE,preview_hook)
+   u.emu_start(base+join_pc,base+join_pc+4,count=4000)
+   assert u.reg_read(R.UC_ARM64_REG_PC)==base+join_pc+4,(label,hex(u.reg_read(R.UC_ARM64_REG_PC)))
+   assert seen==['bg','array','list','stack','boundary'],(label,seen)
+   assert u.reg_read(regs[29])==fp and u.reg_read(regs[15])==sp
+   assert wi(u,rb_w+0xb)==(stack_w&0xffffffff) and wi(u,rb_w+7)==(nil&0xffffffff)
+   assert wi(u,arr_w+0xf)==(bg_w&0xffffffff) and wi(u,arr_w+0x13)==(icon_w&0xffffffff)
+   assert u.reg_read(regs[in_reg])==rb_w
+   if (join_orig&0xffe0ffe0)==0xaa0003e0 and ((join_orig>>16)&31)==in_reg:
+    assert u.reg_read(regs[join_orig&31])==rb_w
+   elif (join_orig&0xffe00fe0)==0xf84003a0 and immediate(join_orig)==-8:
+    assert u.reg_read(regs[join_orig&31])==this_obj
+  print('PASS dynamic folder preview glass joins, safepoints, register moves and replay:',Path(planpath).name,flush=True)
  # The flight source distinguishes duplicate icons in different containers.
  # Reuse the original component/user interpolation and its GC return PCs.
- tail=address(0x942184);start,size,_=target.names['AppInfoModel.getcomponentNameString'][0]
- calls=[(pc,branch_target(int.from_bytes(target.read(pc,4),'little'),pc))for pc in range(tail-base,start+size,4)if int.from_bytes(target.read(pc,4),'little')&0xfc000000==0x94000000]
- allocate=calls[0];interpolate=next(call for call in calls if call[1]==target.names['_StringBase._interpolate'][0][0])
- separator_load=next(int.from_bytes(target.read(pc,4),'little')for pc in range(tail-base,interpolate[0],4)if int.from_bytes(target.read(pc,4),'little')&0xffc003ff==0xf9400370)
- for recommended,identity,user in [(True,-1,0),(True,128,10),(False,-1,0),(False,128,10)]:
-  u=setup();fp=u.reg_read(regs[29]);sp=u.reg_read(regs[15])
-  model,hero,package,component,separator,prefix,result,array=[heap+x for x in [0x35001,0x36001,0x37001,0x37101,0x37201,0x37301,0x38001,0x39001]]
-  u.mem_write(model+7,struct.pack('<q',identity));q(u,model+0x73,user)
-  w(u,hero+7,package);w(u,hero+11,component)
-  for obj,data in [(package,b'recent_example'if recommended else b'ordinary_example'),(prefix,b'recent_')]:
-   w(u,obj+7,len(data)*2);u.mem_write(obj+15,data)
-  add,load=struct.unpack('<2I',u.mem_read(address(symbols['source_tag_prefix']),8))
-  prefix_offset=immediate(add)+immediate(load);q(u,0x300000+prefix_offset,prefix)
-  # Leave every other frame slot null: the current compiler's exact source
-  # slot must be replayed, including the shift between the two launchers.
-  for off in range(-0x200,0,8):q(u,fp+off,nil)
-  hero_word=struct.unpack('<I',u.mem_read(address(symbols['source_tag_hero']),4))[0]
-  q(u,fp+immediate(hero_word),hero)
-  q(u,0x300000+((separator_load>>10)&4095)*8,separator)
-  u.reg_write(regs[1],model);u.reg_write(regs[30],0x3f0000);seen=[]
-  def source_call(u,pc,size,data):
-   if pc==base+allocate[1]:
-    assert u.reg_read(regs[30])==base+allocate[0]+4
-    assert u.reg_read(regs[2])==10
-    frame=u.reg_read(regs[29]);assert qi(u,frame-0x18)==model and qi(u,frame-0x10)==hero
-    assert qi(u,frame-8)==package
-    seen.append('allocate');u.reg_write(regs[0],array)
-   elif pc==base+interpolate[1]:
-    assert u.reg_read(regs[30])==base+interpolate[0]+4
-    assert qi(u,u.reg_read(regs[15]))==array
-    assert [wi(u,array+off)for off in [15,19,23,27,31]]==[int(v)&0xffffffff for v in [package,separator,component,separator,user*2]]
-    seen.append('interpolate');u.reg_write(regs[0],result)
-   elif pc==0x3f0000:
-    assert u.reg_read(regs[1])==model
-    assert u.reg_read(regs[30])==address(0x1c89bcc)
-    seen.append('canonical');u.reg_write(regs[0],result)
-   else:return
-   u.reg_write(R.UC_ARM64_REG_PC,u.reg_read(regs[30]))
-  u.hook_add(UC_HOOK_CODE,source_call)
-  u.emu_start(address(0x1c89bc8),address(0x1c89bcc),count=10000)
-  assert u.reg_read(R.UC_ARM64_REG_PC)==address(0x1c89bcc)
-  assert u.reg_read(regs[0])==result and u.reg_read(regs[29])==fp and u.reg_read(regs[15])==sp
-  assert seen==(['allocate','interpolate']if recommended else['canonical'])
- print('PASS recommendation source/user tags; ordinary/desktop dispatch and original Dart safepoints:',Path(planpath).name,flush=True)
+ if anchors.get(0x1c89bc8):
+  tail=address(0x942184);start,size,_=target.names['AppInfoModel.getcomponentNameString'][0]
+  calls=[(pc,branch_target(int.from_bytes(target.read(pc,4),'little'),pc))for pc in range(tail-base,start+size,4)if int.from_bytes(target.read(pc,4),'little')&0xfc000000==0x94000000]
+  allocate=calls[0];interpolate=next(call for call in calls if call[1]==target.names['_StringBase._interpolate'][0][0])
+  separator_load=next(int.from_bytes(target.read(pc,4),'little')for pc in range(tail-base,interpolate[0],4)if int.from_bytes(target.read(pc,4),'little')&0xffc003ff==0xf9400370)
+  for recommended,identity,user in [(True,-1,0),(True,128,10),(False,-1,0),(False,128,10)]:
+   u=setup();fp=u.reg_read(regs[29]);sp=u.reg_read(regs[15])
+   model,hero,package,component,separator,prefix,result,array=[heap+x for x in [0x35001,0x36001,0x37001,0x37101,0x37201,0x37301,0x38001,0x39001]]
+   u.mem_write(model+7,struct.pack('<q',identity));q(u,model+0x73,user)
+   w(u,hero+7,package);w(u,hero+11,component)
+   for obj,data in [(package,b'recent_example'if recommended else b'ordinary_example'),(prefix,b'recent_')]:
+    w(u,obj+7,len(data)*2);u.mem_write(obj+15,data)
+   add,load=struct.unpack('<2I',u.mem_read(address(symbols['source_tag_prefix']),8))
+   prefix_offset=immediate(add)+immediate(load);q(u,0x300000+prefix_offset,prefix)
+   # Leave every other frame slot null: the current compiler's exact source
+   # slot must be replayed, including the shift between the two launchers.
+   for off in range(-0x200,0,8):q(u,fp+off,nil)
+   hero_word=struct.unpack('<I',u.mem_read(address(symbols['source_tag_hero']),4))[0]
+   q(u,fp+immediate(hero_word),hero)
+   q(u,0x300000+((separator_load>>10)&4095)*8,separator)
+   u.reg_write(regs[1],model);u.reg_write(regs[30],0x3f0000);seen=[]
+   def source_call(u,pc,size,data):
+    if pc==base+allocate[1]:
+     assert u.reg_read(regs[30])==base+allocate[0]+4
+     assert u.reg_read(regs[2])==10
+     frame=u.reg_read(regs[29]);assert qi(u,frame-0x18)==model and qi(u,frame-0x10)==hero
+     assert qi(u,frame-8)==package
+     seen.append('allocate');u.reg_write(regs[0],array)
+    elif pc==base+interpolate[1]:
+     assert u.reg_read(regs[30])==base+interpolate[0]+4
+     assert qi(u,u.reg_read(regs[15]))==array
+     assert [wi(u,array+off)for off in [15,19,23,27,31]]==[int(v)&0xffffffff for v in [package,separator,component,separator,user*2]]
+     seen.append('interpolate');u.reg_write(regs[0],result)
+    elif pc==0x3f0000:
+     assert u.reg_read(regs[1])==model
+     assert u.reg_read(regs[30])==address(0x1c89bcc)
+     seen.append('canonical');u.reg_write(regs[0],result)
+    else:return
+    u.reg_write(R.UC_ARM64_REG_PC,u.reg_read(regs[30]))
+   u.hook_add(UC_HOOK_CODE,source_call)
+   u.emu_start(address(0x1c89bc8),address(0x1c89bcc),count=10000)
+   assert u.reg_read(R.UC_ARM64_REG_PC)==address(0x1c89bcc)
+   assert u.reg_read(regs[0])==result and u.reg_read(regs[29])==fp and u.reg_read(regs[15])==sp
+   assert seen==(['allocate','interpolate']if recommended else['canonical'])
+  print('PASS recommendation source/user tags; ordinary/desktop dispatch and original Dart safepoints:',Path(planpath).name,flush=True)
  caches=target.names.get('BigIconGetUtil.loadFlightImage',[])
  if caches:
   cache=caches[0][0];capture=target.names['RenderRepaintBoundary.toImage'][0][0]
@@ -237,7 +366,9 @@ for planpath,imagepath in zip(sys.argv[1::2],sys.argv[2::2]):
  u=setup()
  expected_context_slot=immediate(word(anchors[0x155ff60]))
  relocated_slots={}
- for sym in ('source_tag_hero','preview_context_width','preview_context_key','preview_capture_layers','preview_capture_window'):
+ slot_syms=('preview_context_width','preview_context_key','preview_capture_layers','preview_capture_window')
+ if anchors.get(0x1c89bc8):slot_syms=('source_tag_hero',)+slot_syms
+ for sym in slot_syms:
   ins=struct.unpack('<I',u.mem_read(address(symbols[sym]),4))[0]
   assert (ins&0xffe0001f)==0x92800011,(sym,hex(ins))
   slot=immediate(ins)

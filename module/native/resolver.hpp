@@ -40,6 +40,23 @@ struct WidgetWrap {
  uint32_t compound,dispatch,resume;
  uint32_t image_filter;
 };
+struct BadgePlan {
+ size_t unit;
+ uint16_t text_entry,color_tag,tlab_load,tlab_store,text_replay,text_branch;
+ uint16_t bg_entry,bg_replay,bg_addr,bg_branch;
+};
+struct PreviewPlan {
+ size_t unit;
+ int32_t context_slot_anchor;
+ uint16_t pair_entry,pair_in_move,default_entry,default_in_move;
+ uint16_t default_out_move,default_replay,default_branch;
+ uint16_t pair_out_move,pair_replay,pair_branch;
+ uint16_t pair_return_slot,default_return_slot;
+};
+struct PreviewCapturePlan {
+ size_t shadow_unit,layers_unit,window_unit,large_eligible_unit;
+ int32_t layers_site,layers_controller,window_site,window_controller;
+};
 struct Program {
  const char *image;const Anchor *anchors;size_t anchor_count;
  const Unit *units;size_t unit_count;
@@ -47,6 +64,9 @@ struct Program {
  const uint32_t *groups;size_t group_count;
  const Constraint *constraints;size_t constraint_count;
  const WidgetWrap *widget_wrap=nullptr;
+ const BadgePlan *badge_plan=nullptr;
+ const PreviewPlan *preview_plan=nullptr;
+ const PreviewCapturePlan *preview_capture_plan=nullptr;
 };
 using Patch = hg_patch;
 struct MamlRepaintLayout {
@@ -70,6 +90,7 @@ struct Resolved {
  uintptr_t shadow=0;size_t shadow_size=0;uint32_t ready=0;
  uint32_t adapted_widget_paths=0;
  bool shared_icon_lookup=false;
+ bool preview_capture_ready=false;
  std::vector<uint32_t> addresses;
  std::vector<std::pair<uint32_t,uintptr_t>> adapter_pages;
  MamlRepaintLayout maml_repaint;

@@ -54,6 +54,40 @@ elif mode=='material-scene-layout':
  struct.pack_into('<I',raw,offset(pc),0xb8413022)
 elif mode=='badge-layout':
  at=offset(0x188ce08);w=struct.unpack_from('<I',raw,at)[0];struct.pack_into('<I',raw,at,(w&~(511<<12))|(0x2f<<12))
+elif mode=='badge-paint-layout':
+ # Move Paint._data inverted-alpha float store from +0x10 to +0x14; must disable group 32.
+ at=offset(0x99521c);w=struct.unpack_from('<I',raw,at)[0];assert w==0x91004040,hex(w)
+ struct.pack_into('<I',raw,at,0x91005040)
+elif mode=='badge-stateful':
+ # Simulate 1675's MessageDecorationBox -> StatefulWidget refactor: rename
+ # MessageDecorationBox._buildDecoration and remove its Color.withAlpha call.
+ at=offset(0x1592d54);w=struct.unpack_from('<I',raw,at)[0]
+ assert (w&0xfc000000)==0x94000000 and branch_target(w,0x1592d54)==image.names['Color.withAlpha'][0][0]
+ struct.pack_into('<I',raw,at,0xd503201f)
+ debug=image.elf.get_section_by_name('.gnu_debugdata');inner=bytearray(lzma.decompress(debug.data()))
+ shoff=struct.unpack_from('<Q',inner,40)[0];shnum=struct.unpack_from('<H',inner,60)[0]
+ old_bytes=b'MessageDecorationBox._buildDecoration\0'
+ new_bytes=b'_MessageDecorationBoxState._buildDecoration\0'
+ for i in range(shnum):
+  sa=shoff+i*64;s=struct.unpack_from('<IIQQQQIIQQ',inner,sa)
+  if s[1]!=2:continue
+  str_sh=struct.unpack_from('<IIQQQQIIQQ',inner,shoff+s[6]*64)
+  strtab=bytearray(inner[str_sh[4]:str_sh[4]+str_sh[5]])
+  symtab=bytearray(inner[s[4]:s[4]+s[5]])
+  found=False
+  for n in range(0,len(symtab),24):
+   st_name=struct.unpack_from('<I',symtab,n)[0]
+   end=strtab.index(0,st_name)
+   if bytes(strtab[st_name:end+1])==old_bytes:
+    struct.pack_into('<I',symtab,n,len(strtab));strtab.extend(new_bytes);found=True;break
+  assert found
+  sym_off=(len(inner)+7)&-8;inner.extend(b'\0'*(sym_off-len(inner)));inner.extend(symtab)
+  str_off=(len(inner)+7)&-8;inner.extend(b'\0'*(str_off-len(inner)));inner.extend(strtab)
+  struct.pack_into('<QQ',inner,sa+24,sym_off,len(symtab))
+  struct.pack_into('<QQ',inner,shoff+s[6]*64+24,str_off,len(strtab))
+  break
+ compressed=lzma.compress(bytes(inner));new_offset=(len(raw)+7)&-8;raw.extend(b'\0'*(new_offset-len(raw)));raw.extend(compressed)
+ outer_shoff=image.elf.header['e_shoff'];index=image.elf.get_section_index('.gnu_debugdata');struct.pack_into('<QQ',raw,outer_shoff+index*64+24,new_offset,len(compressed))
 elif mode=='widget-layout':
  pc=0xcd39a4;target=branch_target(struct.unpack('<I',image.read(pc,4))[0],pc);at=offset(target);w=struct.unpack_from('<I',raw,at)[0];struct.pack_into('<I',raw,at,w^(0x10<<5))
 elif mode=='icon-layout':
@@ -83,10 +117,27 @@ elif mode=='preview-renamed':
  assert struct.unpack('<I',image.read(0x155ff58,4))[0]==0xaa0003e4
  rename_range(0x155ff58,0x156000c,4,9)
 elif mode=='preview-patch-renamed':
- # The preview patch site reloads the receiver into another register. The
- # adapter replays that load with a fixed register, so this must not match.
+ # The preview pair join reloads the receiver into another register (x4 -> x9).
+ # Semantic join replay adapts to the renamed register without losing group 256.
  assert struct.unpack('<I',image.read(0x156014c,4))[0]==0xf85f83a4
  rename_range(0x156014c,0x156017c,4,9)
+elif mode=='preview-1675-layout':
+ # Simulate 1675's FolderPreviewIcon._buildIconItem: pair path moves return
+ # widget x0 -> x2 before joining (alt arm sets x2), default join moves x0 -> x3.
+ assert struct.unpack('<5I',image.read(0x156013c,20))==(0xf954eb64,0x9400087b,0x14000002,0xaa0103e0,0xf85f83a4)
+ struct.pack_into('<4I',raw,offset(0x156013c),0x9400087c,0xaa0003e2,0x14000002,0xaa0103e2)
+ assert struct.unpack('<I',image.read(0x156055c,4))[0]==0xaa0003e1
+ struct.pack_into('<I',raw,offset(0x156055c),0xaa0003e3)
+elif mode=='preview-pair-skipped':
+ # Corrupting only the pair join must skip pair wrapping while keeping default
+ # folder preview glass and all other feature groups active.
+ assert struct.unpack('<I',image.read(0x156014c,4))[0]==0xf85f83a4
+ struct.pack_into('<I',raw,offset(0x156014c),0xf84080a4) # ldur x4, [x5, #8]
+elif mode=='preview-join-invalid':
+ # Corrupting the required default join to read a clobbered register (x5)
+ # must disable preview glass and its dependents (256 | 512 | 1024).
+ assert struct.unpack('<I',image.read(0x156055c,4))[0]==0xaa0003e1
+ struct.pack_into('<I',raw,offset(0x156055c),0xf84080a4) # ldur x4, [x5, #8]
 elif mode=='preview-frame-grown':
  # A larger _buildIconItem frame; adapters resume at its own return PCs and
  # read only its argument slots.
